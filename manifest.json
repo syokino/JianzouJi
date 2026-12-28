@@ -1,0 +1,10 @@
+{
+  "display_name": "间奏集",
+  "loading_order": 50,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "author": "Syokino",
+  "version": "1.6.8",
+  "homePage": ""
+}
