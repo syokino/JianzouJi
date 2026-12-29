@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         间奏集
-// @version      1.7.1
+// @version      1.7.2
 // @description  剧情片段检索与收纳工具：三大检索归档视图、满框实心黑胶与极简细线图标、5 款无勾呼吸环面板主题、全文上下文段落节选、单图「融底/画幅」无损取景、原生 3x 视网膜长图直绘与多端防丢双备份。
 // @author       Syokino
 // @license      Non-Commercial (个人免费使用，禁止任何形式商用及付费整合包捆绑售卖)
@@ -9,7 +9,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '1.7.1';
+  const VERSION = '1.7.2';
   const INSTANCE_KEY = '__JZJ_INTERLUDE_V1__';
   const BOOT_TOKEN = `jzj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
@@ -1879,10 +1879,11 @@
     return formatParagraphLinesToHtml(chosenLines, domStr, imgsHtml);
   }
 
-  function stripFrontendToggleNoise(rawHtml) {
+  function stripFrontendToggleNoise(rawHtml, { preserveAllWidgets = false } = {}) {
     const raw = String(rawHtml ?? '');
     if (!raw.trim()) return '';
-    const cleanedMarkup = excludeRules?.applyToStyled
+    const applyEx = !preserveAllWidgets && Boolean(excludeRules?.applyToStyled);
+    const cleanedMarkup = applyEx
       ? preStripRawMarkup(raw, { allowExtractContent: false, allowStripDetails: true })
       : raw.replace(/<!--[\s\S]*?-->/g, '');
     try {
@@ -1895,7 +1896,7 @@
           if (t === '显示前端代码块' || t === '隐藏前端代码块') el.remove();
         }
       });
-      if (excludeRules?.applyToStyled) {
+      if (applyEx) {
         removeExcludedDomWidgets(box, { stripAllDetails: true });
       }
       return box.innerHTML;
@@ -5397,7 +5398,9 @@ html body #${ID.reader} input[type="range"].jzj-range::-moz-range-thumb {
 .jzj-exp-stage.is-quote-on .jzj-exp-msg q { color: var(--exp-quote) !important; }
 #${ID.reader} .jzj-rd-body.is-export-preview.is-quote-on[data-exp-theme="auto"] .jzj-rd-msg q[style*="--jzj-q-custom"],
 .jzj-exp-stage.is-quote-on[data-exp-theme="auto"] .jzj-exp-msg q[style*="--jzj-q-custom"] { color: var(--jzj-q-custom) !important; }
-#${ID.reader} .jzj-rd-msg svg { max-width: 100% !important; max-height: 48px !important; width: auto; height: auto; }
+#${ID.reader} .jzj-rd-msg:not(.is-raw-inspect) svg { max-width: 100% !important; max-height: 48px !important; width: auto; height: auto; }
+#${ID.reader} .jzj-rd-msg.is-raw-inspect svg { max-width: 100%; height: auto; }
+#${ID.reader} .jzj-raw-fe-frame { width: 100% !important; border: none !important; display: block !important; background: transparent !important; min-height: 56px; margin: 8px 0; overflow: hidden; }
 #${ID.reader} .jzj-rd-msg .mes_img_container { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
 #${ID.reader} .jzj-rd-msg .mes_img_container img { max-width: 100%; height: auto; border-radius: 4px; }
 #${ID.reader} .jzj-rd-msg .mes_img_container button,
@@ -6398,6 +6401,47 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     return ROLE_LABELS[roleKey] ?? (roleKey || '');
   }
 
+  // 酒馆将「隐藏楼层」存储为 chat[i].is_system = true，导致 TavernHelper 将已隐藏的角色/用户消息统一返回为 role='system'；此处回溯原生存档还原真实发言身份
+  function resolveTrueMessageRole(item, ctx = getStContext()) {
+    const mid = Number(item?.message_id ?? item?.messageId);
+    const rawChat = (Number.isInteger(mid) && mid >= 0 && Array.isArray(ctx?.chat)) ? ctx.chat[mid] : null;
+    if (rawChat && typeof rawChat === 'object') {
+      if (rawChat.is_user === true) return 'user';
+      const ex = rawChat.extra || {};
+      const nm = String(rawChat.name ?? item?.name ?? '').trim();
+      const chName = String(ctx?.name2 || '').trim();
+      const isGenuineSys = Boolean(ex.isSmallSys)
+        || ex.type === 'system'
+        || ex.type === 'comment'
+        || ex.type === 'narrator'
+        || (!nm && Boolean(rawChat.is_system))
+        || (/^(?:system|系统)$/i.test(nm) && chName.toLowerCase() !== nm.toLowerCase());
+      return isGenuineSys ? 'system' : 'assistant';
+    }
+    const r = String(item?.role || '').trim();
+    if (r === 'user' || r === 'assistant') return r;
+    if (r === 'system' && item?.is_hidden) {
+      const nm = String(item?.name || '').trim();
+      const uName = String(ctx?.name1 || '').trim();
+      if (uName && nm === uName) return 'user';
+      if (nm && !/^(?:system|系统)$/i.test(nm)) return 'assistant';
+    }
+    return r || 'assistant';
+  }
+
+  function normalizeBridgeChatMessage(item, ctx = getStContext()) {
+    if (!item || typeof item !== 'object') return item;
+    const mid = Number(item.message_id);
+    const rawChat = (Number.isInteger(mid) && mid >= 0 && Array.isArray(ctx?.chat)) ? ctx.chat[mid] : null;
+    const trueRole = resolveTrueMessageRole(item, ctx);
+    const isHidden = Boolean(item.is_hidden || (rawChat?.is_system && trueRole !== 'system'));
+    return {
+      ...item,
+      role: trueRole,
+      is_hidden: isHidden,
+    };
+  }
+
   function formatShortTime(ts) {
     if (!ts) return '';
     const d = new Date(ts);
@@ -6498,19 +6542,163 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     }
   }
 
-  function getRenderedMessageHtml(messageId) {
+  function looksLikeFrontendHtmlSnippet(codeText, classHint = '') {
+    const t = String(codeText || '').trim();
+    if (t.length < 18) return false;
+    if (/^<!DOCTYPE\s+html\b|^<html\b/i.test(t)) return true;
+    if (/html/i.test(classHint) && /<(?:style|div|section|table|details|svg|main|article|header)\b/i.test(t)) return true;
+    if (/<style\b[\s\S]*?<\/style>/i.test(t) && /<(?:div|section|table|details|article)\b/i.test(t)) return true;
+    return false;
+  }
+
+  function wrapFrontendSrcdoc(rawCode) {
+    const t = String(rawCode || '').trim();
+    if (/^<!DOCTYPE\s+html\b|^<html\b/i.test(t)) return t;
+    return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;background:transparent;overflow-x:hidden;}</style></head><body>${t}</body></html>`;
+  }
+
+  function upgradeFencedFrontendBlocksInDom(box) {
+    if (!box) return;
+    box.querySelectorAll('pre').forEach(pre => {
+      const codeEl = pre.querySelector('code') || pre;
+      const txt = String(codeEl.textContent || '').trim();
+      const cls = `${pre.className || ''} ${codeEl.className || ''}`;
+      if (!looksLikeFrontendHtmlSnippet(txt, cls)) return;
+      const frame = doc.createElement('iframe');
+      frame.className = 'jzj-raw-fe-frame';
+      frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+      frame.setAttribute('referrerpolicy', 'no-referrer');
+      frame.setAttribute('srcdoc', wrapFrontendSrcdoc(txt));
+      pre.replaceWith(frame);
+    });
+  }
+
+  function getRenderedMessageHtml(messageId, { captureLiveIframes = false } = {}) {
     try {
       const container = locateChatRoot();
       const mesEl = container?.querySelector(`div.mes[mesid="${messageId}"]`);
       const mesText = mesEl?.querySelector('.mes_text');
       if (!mesText) return null;
-      let html = mesText.innerHTML;
+      let html = '';
+      if (captureLiveIframes && mesText.querySelector('iframe, pre')) {
+        const clone = mesText.cloneNode(true);
+        const liveFrames = Array.from(mesText.querySelectorAll('iframe'));
+        const clonedFrames = Array.from(clone.querySelectorAll('iframe'));
+        liveFrames.forEach((lf, idx) => {
+          const cf = clonedFrames[idx];
+          if (!cf) return;
+          cf.classList.add('jzj-raw-fe-frame');
+          const liveH = Math.round(lf.getBoundingClientRect?.().height || 0);
+          if (liveH > 24) cf.style.height = `${liveH}px`;
+          if (!cf.getAttribute('srcdoc')) {
+            try {
+              const liveDocHtml = lf.contentDocument?.documentElement?.outerHTML || '';
+              if (liveDocHtml && liveDocHtml.length > 45 && !/^<html><head><\/head><body><\/body><\/html>$/i.test(liveDocHtml.replace(/\s+/g, ''))) {
+                cf.setAttribute('srcdoc', liveDocHtml);
+                cf.removeAttribute('src');
+              }
+            } catch { /* cross-origin frame ignored */ }
+          }
+        });
+        // 若酒馆助手将原 <pre> 隐藏但克隆出的 iframe 无有效内容，则恢复 <pre> 并转为自包含 srcdoc 渲染
+        clonedFrames.forEach(cf => {
+          if (!cf.getAttribute('srcdoc') && (!cf.getAttribute('src') || cf.getAttribute('src').startsWith('blob:'))) {
+            cf.remove();
+          }
+        });
+        clone.querySelectorAll('pre[style*="display: none"], pre[style*="display:none"]').forEach(p => {
+          if (!clone.querySelector('iframe[srcdoc]')) p.style.removeProperty('display');
+        });
+        upgradeFencedFrontendBlocksInDom(clone);
+        html = clone.innerHTML;
+      } else {
+        html = mesText.innerHTML;
+      }
       const imgBox = mesEl.querySelector('.mes_img_container');
       if (imgBox) html += imgBox.outerHTML;
       return html;
     } catch {
       return null;
     }
+  }
+
+  function renderUnmountedOriginalHtml(hit) {
+    const rawStr = String(hit?.message ?? '');
+    if (!rawStr.trim()) return '<em>（空消息）</em>';
+    const ctx = getStContext();
+    const floorNum = Number(hit?.message_id);
+    const trueRole = resolveTrueMessageRole(hit, ctx);
+    let formatted = '';
+
+    // 优先通过酒馆原生 messageFormatting 执行完整正则美化脚本（状态栏/小剧场）与 Markdown 转换
+    if (typeof ctx?.messageFormatting === 'function') {
+      try {
+        formatted = String(
+          ctx.messageFormatting(
+            rawStr,
+            String(hit?.name || ''),
+            trueRole === 'system',
+            trueRole === 'user',
+            Number.isInteger(floorNum) ? floorNum : undefined,
+          ) ?? '',
+        );
+      } catch (err) {
+        logger.warn?.('[JianZouJi] native messageFormatting fallback:', err);
+      }
+    }
+
+    if (!formatted.trim()) {
+      // 原生格式化不可用时：先提取三反引号 html 前端块，再保留原生 HTML 与段落换行
+      const feSlots = [];
+      let working = rawStr.replace(/```(?:html|htm)\s*\n([\s\S]*?)```/gi, (_, body) => {
+        const token = `\x00JZJFE${feSlots.length}\x00`;
+        feSlots.push(body);
+        return token;
+      });
+      if (!/<(?:div|p|style|details|table|section|span)\b/i.test(working)) {
+        working = working
+          .split(/\n{2,}/)
+          .map(blk => `<p>${blk.trim().replace(/\n/g, '<br>')}</p>`)
+          .join('');
+      }
+      formatted = working.replace(/\x00JZJFE(\d+)\x00/g, (_, idx) => {
+        const code = feSlots[Number(idx)] || '';
+        return `<pre><code class="language-html">${encodeHtml(code)}</code></pre>`;
+      });
+    }
+
+    try {
+      const box = doc.createElement('div');
+      box.innerHTML = formatted;
+      upgradeFencedFrontendBlocksInDom(box);
+      return stripFrontendToggleNoise(box.innerHTML, { preserveAllWidgets: true });
+    } catch {
+      return stripFrontendToggleNoise(formatted, { preserveAllWidgets: true });
+    }
+  }
+
+  function bindRawFrontendFrames(rootEl) {
+    if (!rootEl) return;
+    rootEl.querySelectorAll('iframe.jzj-raw-fe-frame').forEach(frame => {
+      const syncH = () => {
+        try {
+          const fDoc = frame.contentDocument;
+          if (!fDoc) return;
+          const h = Math.max(
+            fDoc.body?.scrollHeight || 0,
+            fDoc.documentElement?.scrollHeight || 0,
+          );
+          if (h > 20) frame.style.height = `${h + 4}px`;
+        } catch { /* ignore */ }
+      };
+      frame.addEventListener('load', () => {
+        syncH();
+        const t1 = setTimeout(() => { state.readerImgTimers.delete(t1); syncH(); }, 160);
+        const t2 = setTimeout(() => { state.readerImgTimers.delete(t2); syncH(); }, 520);
+        state.readerImgTimers.add(t1);
+        state.readerImgTimers.add(t2);
+      }, { once: true });
+    });
   }
 
   function buildFloorImagesHtml(images) {
@@ -7660,7 +7848,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       const chars = calcCleanLinesCharCount(chosen);
       if (statEl) {
         statEl.textContent = picked.size
-          ? `已留 ${picked.size} / ${paras.length} 段 · 约 ${chars} 字`
+          ? `已留 ${picked.size}/${paras.length} 段 · 约 ${chars} 字`
           : `未保留段落（共 ${paras.length} 段 · 请至少保留 1 段）`;
       }
     };
@@ -7956,7 +8144,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         charName,
         userName: userName || existingRec?.userName || '',
         chatName: ctx?.chatMetadata?.name || ctx?.name2 || '未知对话',
-        role: rawMsgObj.role,
+        role: resolveTrueMessageRole(rawMsgObj, ctx),
         title: existingRec?.title || '',
         note: existingRec?.note || '',
         castTags: normalizeTagArray(existingRec?.castTags),
@@ -10979,14 +11167,20 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
 
   function buildSearchInspectContentHtml(hit, cleanMode) {
     const floorNum = Number(hit?.message_id);
-    const domHtml = Number.isInteger(floorNum) ? getRenderedMessageHtml(floorNum) : null;
     const rawStr = String(hit?.message ?? '');
-    const rawSource = domHtml || rawStr;
-    if (!rawSource.trim() && !rawStr.trim()) return '<em>（空消息）</em>';
-    if (cleanMode || !domHtml) {
+    if (cleanMode) {
+      const domHtml = Number.isInteger(floorNum) ? getRenderedMessageHtml(floorNum) : null;
+      if (!String(domHtml || '').trim() && !rawStr.trim()) return '<em>（空消息）</em>';
       return stripBeautifyHtml(domHtml || rawStr, rawStr);
     }
-    return stripFrontendToggleNoise(domHtml);
+    const liveDomHtml = Number.isInteger(floorNum)
+      ? getRenderedMessageHtml(floorNum, { captureLiveIframes: true })
+      : null;
+    if (liveDomHtml && liveDomHtml.trim()) {
+      return stripFrontendToggleNoise(liveDomHtml, { preserveAllWidgets: true });
+    }
+    if (!rawStr.trim()) return '<em>（空消息）</em>';
+    return renderUnmountedOriginalHtml(hit);
   }
 
   function openSearchInspectModal(hitIndex) {
@@ -11071,7 +11265,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     bodyEl.innerHTML = `
       <div class="jzj-rd-paper" data-rd-paper style="--jzj-fs:${uiPrefs.readingFontSize}px;">
         <h2 class="jzj-rd-title">${encodeHtml(speaker)} · #${floorNum}</h2>
-        <div class="jzj-rd-msg mes_text" data-si-msg>${contentHtml}</div>
+        <div class="jzj-rd-msg mes_text ${state.searchCleanView ? '' : 'is-raw-inspect'}" data-si-msg>${contentHtml}</div>
         <div class="jzj-rd-meta">
           <div>${encodeHtml(roleLabel ? `${speaker}（${roleLabel}）` : speaker)}${hit.is_hidden ? ' · 隐藏楼层' : ''}</div>
           <div style="font-family:ui-monospace,Menlo,Consolas,monospace;font-size:10.5px;">第 #${floorNum} 楼${hasPrev || hasNext ? ' · 左右轻滑翻页' : ''}</div>
@@ -11094,6 +11288,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     const paperEl = modal.querySelector('[data-rd-paper]');
     const msgBox = modal.querySelector('[data-si-msg]');
     processReaderFloorImages(modal);
+    if (!state.searchCleanView) bindRawFrontendFrames(msgBox);
     if (msgBox) highlightTokensInDom(msgBox, state.queryTokens);
     applyReadingTypographyToDom(bodyEl, paperEl);
 
@@ -11166,8 +11361,10 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         cleanBtn.classList.toggle('is-on', state.searchCleanView);
         cleanBtn.textContent = state.searchCleanView ? '纯文' : '原文';
         if (msgBox) {
+          msgBox.classList.toggle('is-raw-inspect', !state.searchCleanView);
           msgBox.innerHTML = buildSearchInspectContentHtml(hit, state.searchCleanView);
           processReaderFloorImages(modal);
+          if (!state.searchCleanView) bindRawFrontendFrames(msgBox);
           highlightTokensInDom(msgBox, state.queryTokens);
           if (bodyEl) bodyEl.scrollTop = 0;
         }
@@ -13030,7 +13227,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       ui.results.appendChild(jc);
     }
 
-    if (!rawKw) {
+    if (!rawKw && state.searchRoleFilter === 'all') {
       ui.counter.textContent = '当前对话检索';
       setEmptyMsg('输入关键词检索，或输入 #楼层号 直达');
       return;
@@ -13972,10 +14169,11 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
   function executeChatSearch() {
     if (!state.tavernBridge || !ui) return;
     const raw = ui.input.value.trim();
-    const kws = raw.toLowerCase().split(/\s+/).filter(Boolean);
+    const floorOnlyMatch = raw.match(/^#(\d+)$/);
+    const kws = floorOnlyMatch ? [] : raw.toLowerCase().split(/\s+/).filter(Boolean);
     state.queryTokens = kws;
 
-    if (!raw) {
+    if (!raw && state.searchRoleFilter === 'all') {
       state.searchHits = [];
       state.totalHitCount = 0;
       renderSearchFilters();
@@ -13983,24 +14181,35 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       return;
     }
 
-    if (!/^#\d+$/.test(raw)) pushSearchHistory(raw);
+    if (raw && !floorOnlyMatch) pushSearchHistory(raw);
     renderSearchFilters();
+
+    if (floorOnlyMatch) {
+      state.searchHits = [];
+      state.totalHitCount = 0;
+      renderSearchResults([], raw);
+      return;
+    }
 
     const maxFloor = state.tavernBridge.getLastMessageId?.();
     if (!Number.isInteger(maxFloor) || maxFloor < 0) {
+      state.searchHits = [];
+      state.totalHitCount = 0;
       renderSearchResults([], raw);
       setEmptyMsg('当前对话暂无消息');
       return;
     }
 
-    let msgs = [];
-    try { msgs = state.tavernBridge.getChatMessages(`0-${maxFloor}`, { include_swipes: false }) || []; }
+    let rawMsgs = [];
+    try { rawMsgs = state.tavernBridge.getChatMessages(`0-${maxFloor}`, { include_swipes: false }) || []; }
     catch (sErr) { logger.error('[JianZouJi] getChatMessages search error:', sErr); notifier?.error?.('检索失败'); return; }
 
+    const ctx = getStContext();
+    const msgs = rawMsgs.map(m => normalizeBridgeChatMessage(m, ctx));
     const cid = readActiveChatId() || '_';
     const filtered = msgs.filter(item => {
       if (state.searchRoleFilter !== 'all' && item.role !== state.searchRoleFilter) return false;
-      if (!kws.length) return true;
+      if (!kws.length) return Boolean(getSearchableMessageText(cid, item).trim());
       const text = getSearchableMessageText(cid, item).toLowerCase();
       return kws.every(term => text.includes(term));
     });
@@ -14080,6 +14289,9 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
           }
         } else {
           renderSearchFilters();
+          if ((ui.input.value.trim() || state.searchRoleFilter !== 'all') && !state.searchHits.length) {
+            executeChatSearch();
+          }
         }
       } catch (err) {
         logger.error('[JianZouJi] setPanelVisibility render error:', err);
@@ -14281,13 +14493,12 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       if (e.target.closest('[data-s-hist-clear]')) { clearSearchHistory(); renderSearchFilters(); return; }
 
       const roleBtn = e.target.closest('[data-s-role]');
-      if (roleBtn) { state.searchRoleFilter = roleBtn.getAttribute('data-s-role') || 'all'; renderSearchFilters(); if (ui.input.value.trim()) executeChatSearch(); return; }
+      if (roleBtn) { state.searchRoleFilter = roleBtn.getAttribute('data-s-role') || 'all'; executeChatSearch(); return; }
 
       if (e.target.closest('[data-s-order]')) {
         uiPrefs.searchOrder = uiPrefs.searchOrder === 'desc' ? 'asc' : 'desc';
         savePrefs();
-        if (ui.input.value.trim()) executeChatSearch();
-        else renderSearchResults(state.searchHits, '');
+        executeChatSearch();
         return;
       }
 
@@ -14401,7 +14612,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       updateClearBtn();
       if (mainInputComposing) return;
       if (state.activeTab === 'search' && !ui.input.value.trim()) {
-        renderSearchFilters();
+        executeChatSearch();
       } else if (state.activeTab === 'clips') {
         const hadQ = Boolean(state.clipQuery.trim());
         state.clipQuery = ui.input.value;
@@ -14839,13 +15050,14 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         for (let i = start; i <= end; i++) {
           const item = c[i];
           if (!item) continue;
-          out.push({
+          const rawEntry = {
             message_id: i,
             name: item.name || '',
             role: item.is_system ? 'system' : (item.is_user ? 'user' : 'assistant'),
             is_hidden: Boolean(item.is_system),
             message: String(item.mes ?? ''),
-          });
+          };
+          out.push(normalizeBridgeChatMessage(rawEntry, getStContext()));
         }
         return out;
       },
