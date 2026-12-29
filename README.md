@@ -1,6 +1,5 @@
 # 间奏集（INTERLUDE）
 
-版本：v1.6.8  
 作者：Syokino  
 鸣谢：Gemini  
 
