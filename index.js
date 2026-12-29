@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         间奏集
-// @version      1.7.2
+// @version      1.7.3
 // @description  剧情片段检索与收纳工具：三大检索归档视图、满框实心黑胶与极简细线图标、5 款无勾呼吸环面板主题、全文上下文段落节选、单图「融底/画幅」无损取景、原生 3x 视网膜长图直绘与多端防丢双备份。
 // @author       Syokino
 // @license      Non-Commercial (个人免费使用，禁止任何形式商用及付费整合包捆绑售卖)
@@ -9,7 +9,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '1.7.2';
+  const VERSION = '1.7.3';
   const INSTANCE_KEY = '__JZJ_INTERLUDE_V1__';
   const BOOT_TOKEN = `jzj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
@@ -114,7 +114,8 @@
   };
 
   const QR_NAME = '间奏集';
-  const MAX_SEARCH_RESULTS = 200;
+  const SEARCH_CHUNK = 36;
+  const SEARCH_AUTO_BUDGET = 360;
   const PREVIEW_MAX_LEN = 480;
   const SLICE_RADIUS = 5;
 
@@ -5961,6 +5962,33 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
   .jzj-body-entry:hover { background: var(--jzj-accent-soft) !important; }
   .jzj-mini-act:hover { background: var(--jzj-accent-soft) !important; color: var(--jzj-accent) !important; }
   .jzj-exw-fold:hover { opacity: 0.92; background: var(--jzj-accent-soft); }
+  #${ID.panel} .jzj-load-more-btn:hover { background: var(--jzj-accent-soft) !important; }
+}
+#${ID.panel} .jzj-load-more-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 6px 0 10px;
+  width: 100%;
+  flex-shrink: 0;
+}
+#${ID.panel} .jzj-load-more-btn {
+  height: 30px !important;
+  padding: 0 14px !important;
+  margin: 0 !important;
+  border-radius: 7px !important;
+  border: none !important;
+  background: var(--jzj-tray) !important;
+  color: var(--jzj-accent) !important;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  line-height: 1 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer;
+  white-space: nowrap;
+  text-shadow: none !important;
+  font-variant-numeric: tabular-nums;
 }
 
 `;
@@ -5986,6 +6014,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     clipsChatNorm: '',
     searchRenderList: [],
     searchRenderCount: 0,
+    searchAutoLimit: SEARCH_AUTO_BUDGET,
     clipRenderList: [],
     clipRenderCount: 0,
     clipRenderOpts: null,
@@ -13229,7 +13258,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
 
     if (!rawKw && state.searchRoleFilter === 'all') {
       ui.counter.textContent = '当前对话检索';
-      setEmptyMsg('输入关键词检索，或输入 #楼层号 直达');
+      setEmptyMsg('输入关键词检索（支持空格多词组合），或 #楼层号 直达');
       return;
     }
     if (!matches.length && !floorMatch) {
@@ -13237,31 +13266,59 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       setEmptyMsg('未找到匹配内容，换个关键词或放宽筛选试试');
       return;
     }
-    ui.counter.textContent = state.totalHitCount > matches.length
-      ? `显示前 ${matches.length} / 共 ${state.totalHitCount} 条`
-      : `共命中 ${matches.length} 条`;
+    ui.counter.textContent = `共命中 ${matches.length} 条`;
     setEmptyMsg('');
 
-    const SEARCH_CHUNK = 36;
-    const initCount = Math.min(matches.length, SEARCH_CHUNK);
+    const targetBase = preserveScroll ? Math.max(SEARCH_CHUNK, state.searchRenderCount) : SEARCH_CHUNK;
+    if (!preserveScroll) state.searchAutoLimit = SEARCH_AUTO_BUDGET;
+    else if (state.searchAutoLimit < targetBase) state.searchAutoLimit = Math.ceil(targetBase / SEARCH_AUTO_BUDGET) * SEARCH_AUTO_BUDGET;
+    const initCount = Math.min(matches.length, targetBase);
     state.searchRenderList = matches;
     state.searchRenderCount = initCount;
     const frag = doc.createDocumentFragment();
     for (let i = 0; i < initCount; i++) frag.appendChild(createSearchCard(matches[i], i));
     ui.results.appendChild(frag);
+    syncSearchLoadMoreFooter();
     ui.results.scrollTop = prevSt;
   }
 
-  function appendMoreSearchCards() {
+  function syncSearchLoadMoreFooter() {
+    if (!ui?.results) return;
+    ui.results.querySelector('[data-s-more-wrap]')?.remove();
+    const list = state.searchRenderList;
+    if (!Array.isArray(list)) return;
+    const rendered = state.searchRenderCount;
+    if (rendered >= list.length || rendered < state.searchAutoLimit) return;
+    const remain = list.length - rendered;
+    const wrapEl = doc.createElement('div');
+    wrapEl.className = 'jzj-load-more-wrap';
+    wrapEl.setAttribute('data-s-more-wrap', '1');
+    wrapEl.innerHTML = `<button type="button" class="jzj-load-more-btn" data-s-load-more>继续加载后续结果（剩余 ${remain} 条）</button>`;
+    ui.results.appendChild(wrapEl);
+  }
+
+  function appendMoreSearchCards(manualUnlock = false) {
     if (!ui || state.activeTab !== 'search') return;
     const list = state.searchRenderList;
     const start = state.searchRenderCount;
     if (!Array.isArray(list) || start >= list.length) return;
-    const end = Math.min(list.length, start + 36);
+    if (manualUnlock) {
+      state.searchAutoLimit = Math.max(state.searchAutoLimit, start) + SEARCH_AUTO_BUDGET;
+    } else if (start >= state.searchAutoLimit) {
+      syncSearchLoadMoreFooter();
+      return;
+    }
+    ui.results.querySelector('[data-s-more-wrap]')?.remove();
+    const end = Math.min(list.length, state.searchAutoLimit, start + SEARCH_CHUNK);
+    if (end <= start) {
+      syncSearchLoadMoreFooter();
+      return;
+    }
     const frag = doc.createDocumentFragment();
     for (let i = start; i < end; i++) frag.appendChild(createSearchCard(list[i], i));
     ui.results.appendChild(frag);
     state.searchRenderCount = end;
+    syncSearchLoadMoreFooter();
   }
 
   function createClipCard(clip, listCtx, { crossChat = false, branchLabel = '' } = {}) {
@@ -14216,7 +14273,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
 
     if (uiPrefs.searchOrder === 'desc') filtered.reverse();
     state.totalHitCount = filtered.length;
-    state.searchHits = filtered.slice(0, MAX_SEARCH_RESULTS);
+    state.searchHits = filtered;
     renderSearchResults(state.searchHits, raw);
   }
 
@@ -14333,6 +14390,11 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     }, { passive: true });
 
     ui.results.addEventListener('click', async e => {
+      if (e.target.closest('[data-s-load-more]')) {
+        e.stopPropagation();
+        appendMoreSearchCards(true);
+        return;
+      }
       const fj = e.target.closest('.jzj-floor-jump');
       if (fj) {
         const n = Number(fj.dataset.floorJump);
