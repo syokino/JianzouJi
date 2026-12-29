@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         间奏集
-// @version      1.6.9
+// @version      1.7.1
 // @description  剧情片段检索与收纳工具：三大检索归档视图、满框实心黑胶与极简细线图标、5 款无勾呼吸环面板主题、全文上下文段落节选、单图「融底/画幅」无损取景、原生 3x 视网膜长图直绘与多端防丢双备份。
 // @author       Syokino
 // @license      Non-Commercial (个人免费使用，禁止任何形式商用及付费整合包捆绑售卖)
@@ -9,7 +9,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '1.6.9';
+  const VERSION = '1.7.1';
   const INSTANCE_KEY = '__JZJ_INTERLUDE_V1__';
   const BOOT_TOKEN = `jzj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
@@ -186,6 +186,8 @@
     'editedMessage',
     'editedMessageHtml',
     'editedAt',
+    'excerptParas',
+    'excerptState',
   ];
 
   // =========================================================================
@@ -1758,6 +1760,114 @@
       .map(line => `<p>${formatCleanParagraphInnerHtml(line, { wrapCornerQuotes, inlineQuoteColor })}</p>`)
       .join('');
     return `${pHtml}${imgsHtml}`;
+  }
+
+  function deserializePickedParaSet(parasLen, excerptState) {
+    if (!parasLen || parasLen <= 0) return new Set();
+    if (excerptState && typeof excerptState === 'object') {
+      if (Array.isArray(excerptState.picked)) {
+        return new Set(
+          excerptState.picked
+            .map(Number)
+            .filter(i => Number.isInteger(i) && i >= 0 && i < parasLen),
+        );
+      }
+      // 兼容内测版 sel 对象结构平滑过渡
+      if (excerptState.sel && typeof excerptState.sel === 'object') {
+        const migrated = [];
+        for (let i = 0; i < parasLen; i++) {
+          const v = excerptState.sel[i] ?? excerptState.sel[String(i)];
+          if (v === 'all' || (Array.isArray(v) && v.length > 0)) migrated.push(i);
+        }
+        if (migrated.length > 0) return new Set(migrated);
+      }
+    }
+    const all = new Set();
+    for (let i = 0; i < parasLen; i++) all.add(i);
+    return all;
+  }
+
+  function normalizeParaCompareKey(str) {
+    return squishSpaces(stripInlineMarkdownMarkers(String(str ?? '')))
+      .replace(/[\s\u201c\u201d"'\u300c\u300d\u300e\u300f]/g, '');
+  }
+
+  function inferPickedParasFromSavedLines(originParas, savedLines) {
+    const normOrigin = originParas.map(normalizeParaCompareKey);
+    const picked = [];
+    let searchFrom = 0;
+    let allExact = true;
+    for (const sLine of savedLines) {
+      const target = normalizeParaCompareKey(sLine);
+      if (!target) continue;
+      let hitIdx = -1;
+      for (let i = searchFrom; i < normOrigin.length; i++) {
+        if (normOrigin[i] === target) { hitIdx = i; break; }
+      }
+      if (hitIdx < 0) {
+        for (let i = 0; i < normOrigin.length; i++) {
+          if (normOrigin[i] === target || (target.length >= 6 && normOrigin[i].includes(target))) {
+            hitIdx = i;
+            if (normOrigin[i] !== target) allExact = false;
+            break;
+          }
+        }
+      }
+      if (hitIdx >= 0) {
+        if (!picked.includes(hitIdx)) picked.push(hitIdx);
+        searchFrom = hitIdx + 1;
+      } else {
+        allExact = false;
+      }
+    }
+    if (!picked.length) return null;
+    return {
+      picked: picked.sort((a, b) => a - b),
+      exact: allExact && picked.length === savedLines.filter(x => normalizeParaCompareKey(x)).length,
+    };
+  }
+
+  function resolveClipExcerptSeed(clip, fallbackParas, fallbackRichHtml) {
+    if (Array.isArray(clip?.excerptParas) && clip.excerptParas.length > 0) {
+      const cleanParas = clip.excerptParas.map(s => String(s ?? '').trim()).filter(Boolean);
+      if (cleanParas.length > 0) {
+        const st = (clip.excerptState && typeof clip.excerptState === 'object') ? clip.excerptState : null;
+        return { paras: cleanParas, excerptState: st };
+      }
+    }
+    // 兼容旧版已截断收藏：若当前处于同一聊天存档，自动从酒馆原楼层无损找回完整段落供补勾
+    if (clip && normalizeChatId(clip.chatId) && normalizeChatId(clip.chatId) === normalizeChatId(readActiveChatId())) {
+      const mid = Number(clip.messageId);
+      if (Number.isSafeInteger(mid) && mid >= 0) {
+        const liveMsg = state.tavernBridge?.getChatMessages?.(`${mid}`, { include_swipes: false })?.[0]?.message || '';
+        const liveDom = getRenderedMessageHtml(mid) || '';
+        const liveParas = extractCleanParagraphList(liveMsg, liveDom);
+        if (liveParas.length > fallbackParas.length && liveParas.length >= 2) {
+          const inferred = inferPickedParasFromSavedLines(liveParas, fallbackParas);
+          if (inferred) {
+            return {
+              paras: liveParas,
+              excerptState: {
+                mode: inferred.exact ? 'excerpt' : 'text',
+                picked: inferred.picked,
+              },
+            };
+          }
+          return {
+            paras: liveParas,
+            excerptState: {
+              mode: 'text',
+              picked: liveParas.map((_, i) => i),
+            },
+          };
+        }
+      }
+    }
+    const base = fallbackParas.length ? fallbackParas : extractCleanParagraphList('', fallbackRichHtml);
+    return {
+      paras: base,
+      excerptState: null,
+    };
   }
 
   function stripBeautifyHtml(rawHtml, preferredRawSource = '') {
@@ -4571,13 +4681,19 @@ html body #${ID.reader} input[type="range"].jzj-range::-moz-range-thumb {
   padding: 12px 13px 16px;
 }
 .jzj-exw-pane.is-hidden { display: none !important; }
+.jzj-exw-dock {
+  padding: 7px 13px;
+  border-bottom: 1px solid var(--jzj-divider);
+  flex-shrink: 0;
+}
+.jzj-exw-dock.is-hidden { display: none !important; }
 .jzj-exw-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
   padding: 5px 9px;
-  margin: 0 0 10px;
+  margin: 0;
   border-radius: 7px;
   background: var(--jzj-tray);
 }
@@ -7453,9 +7569,9 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     ];
   }
 
-  function buildBodyWorkspaceMarkup({ initialHtml }) {
+  function buildExcerptDockMarkup() {
     return `
-      <div class="jzj-exw-pane is-hidden" data-bws-excerpt-pane>
+      <div class="jzj-exw-dock is-hidden" data-bws-dock>
         <div class="jzj-exw-bar">
           <span class="jzj-exw-stat" data-bws-stat></span>
           <div class="jzj-exw-acts">
@@ -7464,6 +7580,13 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
             <button type="button" class="jzj-mini-act" data-bws-act="none">清空</button>
           </div>
         </div>
+      </div>
+    `;
+  }
+
+  function buildBodyWorkspaceMarkup({ initialHtml }) {
+    return `
+      <div class="jzj-exw-pane is-hidden" data-bws-excerpt-pane>
         <div class="jzj-exw-flow" data-bws-flow></div>
       </div>
       <div class="jzj-exw-pane" data-bws-text-pane>
@@ -7480,10 +7603,12 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     refDomHtml = '',
     getPreservedImgsHtml,
     initialTab = 'text',
+    protectManualTextOnFirstPick = false,
+    wasPreviouslyModified = false,
     onDirty,
     onExcerptTitleChange,
   }) {
-    let paras = Array.isArray(initialParas) ? [...initialParas] : [];
+    const paras = Array.isArray(initialParas) ? initialParas.map(s => String(s ?? '').trim()).filter(Boolean) : [];
     const picked = new Set(
       initialPickedSet instanceof Set
         ? Array.from(initialPickedSet).filter(i => i >= 0 && i < paras.length)
@@ -7493,9 +7618,13 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     const canExcerpt = paras.length >= 2;
     let activeTab = (canExcerpt && initialTab === 'excerpt') ? 'excerpt' : 'text';
     let excerptDirtySinceSync = false;
+    let excerptMutatedEver = false;
     let textTypedSinceSync = false;
-    let everTypedText = false;
+    let everTypedText = Boolean(protectManualTextOnFirstPick);
+    let manualTextProtected = Boolean(protectManualTextOnFirstPick);
+    let confirmBusy = false;
 
+    const dockEl = rootEl.querySelector('[data-bws-dock]');
     const exPane = rootEl.querySelector('[data-bws-excerpt-pane]');
     const txPane = rootEl.querySelector('[data-bws-text-pane]');
     const statEl = rootEl.querySelector('[data-bws-stat]');
@@ -7519,10 +7648,12 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     richEl?.addEventListener('input', () => {
       textTypedSinceSync = true;
       everTypedText = true;
+      manualTextProtected = true;
       onDirty?.();
     });
 
     const getChosenLines = () => paras.filter((_, i) => picked.has(i));
+    const serializePickedArr = () => Array.from(picked).filter(i => i >= 0 && i < paras.length).sort((a, b) => a - b);
 
     const updateStat = () => {
       const chosen = getChosenLines();
@@ -7570,6 +7701,9 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
 
     const emitExcerptMutated = () => {
       excerptDirtySinceSync = true;
+      excerptMutatedEver = true;
+      everTypedText = false;
+      textTypedSinceSync = false;
       updateStat();
       onDirty?.();
       if (picked.size > 0) {
@@ -7578,13 +7712,44 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       }
     };
 
+    const ensureCanMutateExcerpt = async () => {
+      if (!manualTextProtected) return true;
+      if (confirmBusy) return false;
+      confirmBusy = true;
+      try {
+        const ok = await showConfirmDialog({
+          title: '按原楼层重新勾选？',
+          message: '当前正文含有在「文本编辑」中手动修改的字词。重新勾选段落将按原楼层段落重新拼合，是否继续？',
+          confirmText: '重新勾选',
+          cancelText: '保留手改',
+        });
+        if (ok) {
+          manualTextProtected = false;
+          everTypedText = false;
+          textTypedSinceSync = false;
+          return true;
+        }
+        return false;
+      } finally {
+        confirmBusy = false;
+      }
+    };
+
     const syncTabUi = () => {
       tabBtns.forEach(btn => {
         const t = btn.getAttribute('data-bws-tab');
         btn.classList.toggle('is-on', t === activeTab);
       });
+      dockEl?.classList.toggle('is-hidden', !(canExcerpt && activeTab === 'excerpt'));
       exPane?.classList.toggle('is-hidden', activeTab !== 'excerpt');
       txPane?.classList.toggle('is-hidden', activeTab !== 'text');
+    };
+
+    let flowRendered = false;
+    const ensureFlowRendered = () => {
+      if (flowRendered || !canExcerpt) return;
+      renderFlowFull();
+      flowRendered = true;
     };
 
     const switchTab = nextTab => {
@@ -7605,29 +7770,13 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       } else if (activeTab === 'text' && nextTab === 'excerpt') {
         if (textTypedSinceSync && richEl) {
           curImgsHtml = extractCleanImgsHtml(richEl.innerHTML) || curImgsHtml;
-          const fresh = extractCleanParagraphList('', richEl.innerHTML);
-          if (fresh.length >= 1) {
-            paras = fresh;
-            picked.clear();
-            paras.forEach((_, i) => picked.add(i));
-            renderFlowFull();
-            flowRendered = true;
-          }
-          textTypedSinceSync = false;
-          excerptDirtySinceSync = false;
+          manualTextProtected = true;
         }
         ensureFlowRendered();
       }
       activeTab = nextTab;
       syncTabUi();
       return true;
-    };
-
-    let flowRendered = false;
-    const ensureFlowRendered = () => {
-      if (flowRendered || !canExcerpt) return;
-      renderFlowFull();
-      flowRendered = true;
     };
 
     if (activeTab === 'excerpt') ensureFlowRendered();
@@ -7643,21 +7792,27 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       const actBtn = target.closest('[data-bws-act]');
       if (actBtn) {
         const act = actBtn.getAttribute('data-bws-act');
-        if (act === 'all') paras.forEach((_, i) => picked.add(i));
-        else if (act === 'none') picked.clear();
-        else if (act === 'invert') paras.forEach((_, i) => { if (picked.has(i)) picked.delete(i); else picked.add(i); });
-        paras.forEach((_, i) => syncSingleItemDom(i));
-        emitExcerptMutated();
+        void (async () => {
+          if (!(await ensureCanMutateExcerpt())) return;
+          if (act === 'all') paras.forEach((_, i) => picked.add(i));
+          else if (act === 'none') picked.clear();
+          else if (act === 'invert') paras.forEach((_, i) => { if (picked.has(i)) picked.delete(i); else picked.add(i); });
+          paras.forEach((_, i) => syncSingleItemDom(i));
+          emitExcerptMutated();
+        })();
         return true;
       }
       const itemEl = target.closest('[data-bws-idx]');
       if (itemEl && activeTab === 'excerpt') {
         const idx = Number(itemEl.getAttribute('data-bws-idx'));
         if (Number.isInteger(idx) && idx >= 0 && idx < paras.length) {
-          if (picked.has(idx)) picked.delete(idx);
-          else picked.add(idx);
-          syncSingleItemDom(idx);
-          emitExcerptMutated();
+          void (async () => {
+            if (!(await ensureCanMutateExcerpt())) return;
+            if (picked.has(idx)) picked.delete(idx);
+            else picked.add(idx);
+            syncSingleItemDom(idx);
+            emitExcerptMutated();
+          })();
         }
         return true;
       }
@@ -7677,55 +7832,65 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       if (activeTab === 'excerpt' && picked.size === 0) {
         return { error: '请至少保留 1 段正文内容' };
       }
+      const pickedArr = serializePickedArr();
       const isPartialSelection = canExcerpt && picked.size < paras.length;
-      if (!isPartialSelection && !everTypedText) {
-        return {
-          modified: false,
-          paras: [...paras],
-          pickedSet: new Set(picked),
-        };
-      }
-      if (!everTypedText || excerptDirtySinceSync) {
-        const chosen = getChosenLines();
-        if (!chosen.length) return { error: '请至少保留 1 段正文内容' };
-        const imgs = typeof getPreservedImgsHtml === 'function' ? String(getPreservedImgsHtml() || '') : curImgsHtml;
-        const html = formatParagraphLinesToHtml(chosen, refDomHtml, imgs);
-        const rawText = chosen.join('\n\n');
-        const plainText = squishSpaces(stripInlineMarkdownMarkers(rawText));
+
+      if (everTypedText && !excerptDirtySinceSync) {
+        const clone = richEl ? richEl.cloneNode(true) : doc.createElement('div');
+        clone.querySelectorAll('img').forEach(img => {
+          img.removeAttribute('contenteditable');
+          img.removeAttribute('draggable');
+        });
+        const newHtml = String(clone.innerHTML || '');
+        const plainText = extractCleanPlainText(newHtml);
+        if (!plainText.trim() && !clone.querySelector('img')) {
+          return { error: '正文内容不能为空' };
+        }
+        const rawText = extractNarrativeParagraphs(newHtml);
         return {
           modified: true,
-          source: 'excerpt',
-          html,
+          source: 'text',
+          html: newHtml,
           rawText,
           plainText,
           pickedCount: picked.size,
           totalCount: paras.length,
           paras: [...paras],
           pickedSet: new Set(picked),
+          excerptParas: [...paras],
+          excerptState: { mode: 'text', picked: pickedArr },
         };
       }
-      const clone = richEl ? richEl.cloneNode(true) : doc.createElement('div');
-      clone.querySelectorAll('img').forEach(img => {
-        img.removeAttribute('contenteditable');
-        img.removeAttribute('draggable');
-      });
-      const newHtml = String(clone.innerHTML || '');
-      const plainText = extractCleanPlainText(newHtml);
-      if (!plainText.trim() && !clone.querySelector('img')) {
-        return { error: '正文内容不能为空' };
+
+      if (!isPartialSelection && !wasPreviouslyModified && !excerptMutatedEver) {
+        return {
+          modified: false,
+          paras: [...paras],
+          pickedSet: new Set(picked),
+          excerptParas: [...paras],
+          excerptState: { mode: 'excerpt', picked: pickedArr },
+        };
       }
-      const rawText = extractNarrativeParagraphs(newHtml);
-      const nextParas = extractCleanParagraphList('', newHtml);
+
+      const chosen = getChosenLines();
+      if (!chosen.length) return { error: '请至少保留 1 段正文内容' };
+      const imgs = typeof getPreservedImgsHtml === 'function' ? String(getPreservedImgsHtml() || '') : curImgsHtml;
+      const html = formatParagraphLinesToHtml(chosen, refDomHtml, imgs);
+      const rawText = chosen.join('\n\n');
+      const plainText = squishSpaces(stripInlineMarkdownMarkers(rawText));
       return {
         modified: true,
-        source: 'text',
-        html: newHtml,
+        isFullRestored: !isPartialSelection,
+        source: 'excerpt',
+        html,
         rawText,
         plainText,
-        pickedCount: nextParas.length,
-        totalCount: nextParas.length,
-        paras: nextParas,
-        pickedSet: new Set(nextParas.map((_, i) => i)),
+        pickedCount: picked.size,
+        totalCount: paras.length,
+        paras: [...paras],
+        pickedSet: new Set(picked),
+        excerptParas: [...paras],
+        excerptState: { mode: 'excerpt', picked: pickedArr },
       };
     };
 
@@ -7832,25 +7997,43 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     const baseRichHtml = mode === 'edit'
       ? stripFrontendToggleNoise(buildClipContentHtml(draft) || getRenderedMessageHtml(draft.messageId) || '')
       : stripFrontendToggleNoise(createDomHtml || stripBeautifyHtml(createDomHtml, rawMsgObj?.message || ''));
-    const initParaList = mode === 'create'
+    const rawCurrentParas = mode === 'create'
       ? extractCleanParagraphList(rawMsgObj?.message || '', createDomHtml)
       : extractCleanParagraphList((!draft.editedAt && draft.message) ? draft.message : '', baseRichHtml || draft.message || '');
+    const excerptSeed = mode === 'edit'
+      ? resolveClipExcerptSeed(draft, rawCurrentParas, baseRichHtml)
+      : { paras: rawCurrentParas, excerptState: null };
+    const initParaList = excerptSeed.paras;
+    const seedExcerptState = excerptSeed.excerptState;
+    const seedPickedSet = deserializePickedParaSet(initParaList.length, seedExcerptState);
     const hasParaPicker = initParaList.length >= 2;
     const showBodyEntry = hasParaPicker || mode === 'edit';
     const baseCharCount = initParaList.length
       ? calcCleanLinesCharCount(initParaList)
       : cleanPlain.replace(/\s+/g, '').length;
+    const savedCharCount = cleanPlain.replace(/\s+/g, '').length;
     const editPreservedImgsHtml = mode === 'edit' ? extractCleanImgsHtml(baseRichHtml, draft.images) : '';
 
     const formatBodySummaryText = snap => {
       if (!snap || !snap.modified) {
+        if (mode === 'edit' && draft.editedAt) {
+          if (seedExcerptState?.mode === 'excerpt' && initParaList.length >= 2 && seedPickedSet.size < initParaList.length) {
+            return `正文内容 · 已节选 ${seedPickedSet.size}/${initParaList.length} 段（约 ${savedCharCount} 字）`;
+          }
+          return `正文内容 · 已编辑（约 ${savedCharCount} 字）`;
+        }
         return initParaList.length >= 2
           ? `正文内容 · 共 ${initParaList.length} 段 / 约 ${baseCharCount} 字`
           : `正文内容 · 约 ${baseCharCount} 字`;
       }
       const chars = String(snap.plainText || '').replace(/\s+/g, '').length;
-      if (snap.source === 'excerpt' && snap.pickedCount < snap.totalCount) {
-        return `正文内容 · 已节选 ${snap.pickedCount}/${snap.totalCount} 段（约 ${chars} 字）`;
+      if (snap.source === 'excerpt') {
+        if (snap.isFullRestored) {
+          return `正文内容 · 已恢复全部 ${snap.totalCount} 段（约 ${chars} 字）`;
+        }
+        if (snap.pickedCount < snap.totalCount) {
+          return `正文内容 · 已节选 ${snap.pickedCount}/${snap.totalCount} 段（约 ${chars} 字）`;
+        }
       }
       return `正文内容 · 已编辑（约 ${chars} 字）`;
     };
@@ -7939,6 +8122,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
           <span class="jzj-rd-pos">${mode === 'create' ? `节选 #${draft.messageId}` : `正文 #${draft.messageId}`}</span>
           <div class="jzj-rd-tools" data-ed-bws-head></div>
         </div>
+        <div class="jzj-rd-drawers" data-ed-bws-dock></div>
         <div class="jzj-rd-body is-edit-ws" data-ed-bws-body></div>
         <div class="jzj-rd-foot">
           <button type="button" class="jzj-rd-nav" data-ed-body-cancel>取消</button>
@@ -7965,6 +8149,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     const newTagInp = wrap.querySelector('[data-ed-new-tag]');
     const bodyStatEl = wrap.querySelector('[data-ed-body-stat]');
     const bwsHeadEl = wrap.querySelector('[data-ed-bws-head]');
+    const bwsDockEl = wrap.querySelector('[data-ed-bws-dock]');
     const bwsBodyEl = wrap.querySelector('[data-ed-bws-body]');
 
     bindAutoGrowNote(noteInp);
@@ -7980,11 +8165,12 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
 
     const openBodyStep = () => {
       if (!bwsHeadEl || !bwsBodyEl) return;
-      const seedParas = committedBody?.paras?.length ? committedBody.paras : initParaList;
-      const seedPicked = committedBody?.pickedSet instanceof Set ? committedBody.pickedSet : null;
+      const seedParas = committedBody?.excerptParas?.length ? committedBody.excerptParas : initParaList;
+      const seedPicked = committedBody?.pickedSet instanceof Set ? committedBody.pickedSet : seedPickedSet;
       const seedHtml = committedBody?.modified ? committedBody.html : baseRichHtml;
       const canEx = seedParas.length >= 2;
-      const startTab = committedBody?.source === 'text' ? 'text' : (canEx ? 'excerpt' : 'text');
+      const isTextModeSaved = (committedBody?.excerptState?.mode || seedExcerptState?.mode) === 'text';
+      const startTab = isTextModeSaved ? 'text' : (canEx ? 'excerpt' : 'text');
 
       bwsHeadEl.innerHTML = `
         ${canEx ? `
@@ -7993,6 +8179,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         ` : ''}
         <button type="button" class="jzj-rd-btn" data-ed-body-cancel title="返回">${SVG.close}</button>
       `;
+      if (bwsDockEl) bwsDockEl.innerHTML = canEx ? buildExcerptDockMarkup() : '';
       bwsBodyEl.innerHTML = buildBodyWorkspaceMarkup({
         initialHtml: seedHtml || '<em>（暂无正文内容）</em>',
       });
@@ -8006,6 +8193,8 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         refDomHtml: mode === 'create' ? (createDomHtml || rawMsgObj?.message || '') : baseRichHtml,
         getPreservedImgsHtml: getCurFloorImgsHtml,
         initialTab: startTab,
+        protectManualTextOnFirstPick: Boolean(isTextModeSaved && (committedBody?.modified || draft.editedAt)),
+        wasPreviouslyModified: Boolean(mode === 'edit' && draft.editedAt),
       });
       if (mode === 'edit' && draft.images?.length) {
         processReaderFloorImages(bwsBodyEl, draft.images);
@@ -8032,6 +8221,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         if (bodyStatEl) bodyStatEl.textContent = formatBodySummaryText(committedBody);
       }
       activeBws = null;
+      if (bwsDockEl) bwsDockEl.innerHTML = '';
       wrap.classList.remove('is-body-step');
     };
 
@@ -8289,7 +8479,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
             const images = pickedImgs.size ? await captureFloorImagesData(draft.messageId, Array.from(pickedImgs)) : [];
             const renderedHtml = getRenderedMessageHtml(draft.messageId);
             const prevPhoto = getClipCustomPhoto(existingRec);
-            const useModified = Boolean(committedBody?.modified);
+            const useModified = Boolean(committedBody?.modified && !committedBody?.isFullRestored);
             const finalImgsHtml = buildFloorImagesHtml(images);
             const modifiedHtml = useModified
               ? `${stripImgContainerFromHtml(committedBody.html)}${finalImgsHtml}`
@@ -8314,6 +8504,8 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
               messageHtml: useModified ? modifiedHtml : (renderedHtml || rawMsgObj.message),
               previewText: finalPlain.slice(0, PREVIEW_MAX_LEN),
               editedAt: useModified ? now : null,
+              excerptParas: committedBody?.excerptParas?.length ? committedBody.excerptParas : initParaList,
+              excerptState: committedBody?.excerptState || { mode: 'excerpt', picked: initParaList.map((_, i) => i) },
               images,
               customImage: prevPhoto,
               photoLayout: resolvePhotoLayout(Boolean(prevPhoto), existingRec?.photoLayout),
@@ -8342,10 +8534,15 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
               stagedDraft.messageHtml = committedBody.html;
               stagedDraft.message = committedBody.rawText;
               stagedDraft.previewText = committedBody.plainText.slice(0, PREVIEW_MAX_LEN);
-              stagedDraft.editedAt = now;
+              stagedDraft.editedAt = committedBody.isFullRestored ? null : now;
+              stagedDraft.excerptParas = committedBody.excerptParas?.length ? committedBody.excerptParas : initParaList;
+              stagedDraft.excerptState = committedBody.excerptState || seedExcerptState;
               if (!String(titleInp.value || '').trim()) {
                 stagedDraft.title = suggestDefaultTitle(committedBody.plainText, draft.messageId);
               }
+            } else if (!Array.isArray(stagedDraft.excerptParas) && initParaList.length) {
+              stagedDraft.excerptParas = initParaList;
+              if (seedExcerptState) stagedDraft.excerptState = seedExcerptState;
             }
             await putClipDB(stagedDraft);
             Object.assign(draft, stagedDraft);
@@ -11100,8 +11297,12 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     const initMaskTerms = getDefaultMaskTerms(clip, cardKey);
     const { heroHtml, frameHtml, photo, layout, posY, opacityPct } = buildClipPhotoSectionsHtml(clip);
     const rdNoteHtml = clip.note ? buildEpigraphNoteHtml(clip.note, false) : '';
-    const rdeInitParas = editMode ? extractCleanParagraphList(uneditedRawMsg, cleanRawHtml) : [];
+    const rdeFallbackParas = editMode ? extractCleanParagraphList(uneditedRawMsg, cleanRawHtml) : [];
+    const rdeSeed = editMode ? resolveClipExcerptSeed(clip, rdeFallbackParas, cleanRawHtml) : { paras: [], excerptState: null };
+    const rdeInitParas = rdeSeed.paras;
+    const rdeSeedPicked = editMode ? deserializePickedParaSet(rdeInitParas.length, rdeSeed.excerptState) : null;
     const rdeCanExcerpt = editMode && rdeInitParas.length >= 2;
+    const rdeStartTab = (rdeCanExcerpt && rdeSeed.excerptState?.mode !== 'text' && clip.editedAt) ? 'excerpt' : 'text';
     const rdePreservedImgsHtml = editMode ? extractCleanImgsHtml(cleanRawHtml, clip.images) : '';
     const formatRdeSecSummary = (castTagCnt, noteStr) => {
       const hasNote = Boolean(String(noteStr || '').trim());
@@ -11111,8 +11312,8 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     const headToolsHtml = editMode
       ? `
         ${rdeCanExcerpt ? `
-          <button type="button" class="jzj-rd-btn" data-bws-tab="excerpt">段落节选</button>
-          <button type="button" class="jzj-rd-btn is-on" data-bws-tab="text">文本编辑</button>
+          <button type="button" class="jzj-rd-btn ${rdeStartTab === 'excerpt' ? 'is-on' : ''}" data-bws-tab="excerpt">段落节选</button>
+          <button type="button" class="jzj-rd-btn ${rdeStartTab === 'text' ? 'is-on' : ''}" data-bws-tab="text">文本编辑</button>
         ` : ''}
         <button type="button" class="jzj-rd-btn" data-rd-close>${SVG.close}</button>
       `
@@ -11194,7 +11395,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       <div class="jzj-rd-tools">${headToolsHtml}</div>
     `;
 
-    drawersEl.innerHTML = editMode ? '' : `
+    drawersEl.innerHTML = editMode ? (rdeCanExcerpt ? buildExcerptDockMarkup() : '') : `
       <div class="jzj-aa-bar" data-rd-aa-bar>
         <div class="jzj-exp-row">
           <span class="jzj-exp-lbl">字号</span>
@@ -11632,10 +11833,13 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       rdeBws = bindBodyEditWorkspace({
         rootEl: modal,
         initialParas: rdeInitParas,
+        initialPickedSet: rdeSeedPicked,
         initialHtml: displayHtml,
         refDomHtml: cleanRawHtml,
         getPreservedImgsHtml: () => rdePreservedImgsHtml,
-        initialTab: 'text',
+        initialTab: rdeStartTab,
+        protectManualTextOnFirstPick: Boolean(rdeSeed.excerptState?.mode === 'text' && clip.editedAt),
+        wasPreviouslyModified: Boolean(clip.editedAt),
         onDirty: markDirty,
         onExcerptTitleChange: plainSel => {
           if (edTitle) edTitle.placeholder = suggestDefaultTitle(plainSel, clip.messageId);
@@ -11822,7 +12026,12 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
               clip.messageHtml = res.html;
               clip.message = res.rawText;
               clip.previewText = res.plainText.slice(0, PREVIEW_MAX_LEN);
-              clip.editedAt = Date.now();
+              clip.editedAt = res.isFullRestored ? null : Date.now();
+              if (res.excerptParas?.length) clip.excerptParas = res.excerptParas;
+              if (res.excerptState) clip.excerptState = res.excerptState;
+            } else if (res.excerptParas?.length && !Array.isArray(clip.excerptParas)) {
+              clip.excerptParas = res.excerptParas;
+              if (res.excerptState) clip.excerptState = res.excerptState;
             }
             clip.title = String(edTitle?.value || '').trim() || suggestDefaultTitle(fallbackPlain, clip.messageId);
             clip.note = String(edNote?.value || '').trim();
