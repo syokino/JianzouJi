@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         间奏集
-// @version      1.6.8
+// @version      1.6.9
 // @description  剧情片段检索与收纳工具：三大检索归档视图、满框实心黑胶与极简细线图标、5 款无勾呼吸环面板主题、全文上下文段落节选、单图「融底/画幅」无损取景、原生 3x 视网膜长图直绘与多端防丢双备份。
 // @author       Syokino
 // @license      Non-Commercial (个人免费使用，禁止任何形式商用及付费整合包捆绑售卖)
@@ -9,7 +9,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '1.6.8';
+  const VERSION = '1.6.9';
   const INSTANCE_KEY = '__JZJ_INTERLUDE_V1__';
   const BOOT_TOKEN = `jzj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
@@ -3176,19 +3176,17 @@
     const style = doc.createElement('style');
     style.id = ID.style;
     style.textContent = `
-/* 1. 楼层满框实心黑胶按钮（未收录半透原色 -> 已收录点亮主题色） */
+/* 1. 楼层满框实心黑胶按钮（原生继承宿主与美化主题 .mes_button 字号、宽高、内边距与边框） */
 #chat .ch_name .mes_buttons .${CLS.mesBtn},
 #chat .extraMesButtons .${CLS.mesBtn},
 .${CLS.mesBtn} {
-  font-size: var(--icon-size, var(--mainFontSize, 15px)) !important;
-  width: 1.25em !important;
-  height: 1.25em !important;
   line-height: 1 !important;
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
-  vertical-align: middle !important;
+  vertical-align: middle;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
   -webkit-touch-callout: none !important;
   -webkit-user-select: none !important;
   user-select: none !important;
@@ -3196,20 +3194,39 @@
   touch-action: none !important;
   transition: color 0.18s ease, transform 0.15s ease, opacity 0.18s ease;
 }
+.${CLS.mesBtn}::before,
+.${CLS.mesBtn}::after {
+  content: none !important;
+  display: none !important;
+}
 #chat .${CLS.mesBtn} svg,
-#chat .${CLS.mesBtn} svg * {
+.${CLS.mesBtn} svg,
+#chat .${CLS.mesBtn} svg *,
+.${CLS.mesBtn} svg * {
   pointer-events: none !important;
 }
-#chat .${CLS.mesBtn} svg {
-  width: 0.96em !important;
-  height: 0.96em !important;
+#chat .${CLS.mesBtn} svg,
+.${CLS.mesBtn} svg {
+  width: var(--jzj-disc-fs, 0.96em) !important;
+  height: var(--jzj-disc-fs, 0.96em) !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  max-width: none !important;
+  max-height: none !important;
+  flex: 0 0 auto !important;
+  display: block !important;
+  margin: 0 !important;
+  padding: 0 !important;
 }
-#chat .${CLS.mesBtn}.is-saved {
+#chat .${CLS.mesBtn}.is-saved,
+.${CLS.mesBtn}.is-saved {
   color: var(--jzj-host-accent, var(--theme-color-1, var(--SmartThemeQuoteColor, #be869f))) !important;
   opacity: 1 !important;
 }
 #chat .${CLS.mesBtn}:active,
-#chat .${CLS.mesBtn}[data-jzj-pressing="1"] { transform: scale(0.86); }
+#chat .${CLS.mesBtn}[data-jzj-pressing="1"],
+.${CLS.mesBtn}:active,
+.${CLS.mesBtn}[data-jzj-pressing="1"] { transform: scale(0.86); }
 
 /* 1b. 魔棒扩展菜单项原生级对齐（复用 .fa-fw.extensionsMenuExtensionButton 原生盒模型并屏蔽字体伪元素） */
 #${ID.menuBtn} {
@@ -6120,6 +6137,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     if (state.pulseClearTimer) clearTimeout(state.pulseClearTimer);
     if (state.pulsingFloorEl) state.pulsingFloorEl.classList.remove(CLS.targetPulse);
     doc.documentElement?.style?.removeProperty('--jzj-host-accent');
+    doc.documentElement?.style?.removeProperty('--jzj-disc-fs');
 
     if (state.qrFallbackBinding?.el && state.qrFallbackBinding.fn) {
       state.qrFallbackBinding.el.removeEventListener('click', state.qrFallbackBinding.fn);
@@ -8351,18 +8369,48 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
   }
 
   // =========================================================================
-  // 楼层满框实心黑胶按钮（带请求序号防乱序）
+  // 楼层满框实心黑胶按钮（带请求序号防乱序 · 原生继承美化盒模型 · 触屏/指针无死锁手势）
   // =========================================================================
+  function parseValidMesId(el) {
+    const mes = el?.hasAttribute?.('mesid') ? el : (el?.closest?.('div.mes[mesid]') || el?.closest?.('[mesid]'));
+    if (!mes) return NaN;
+    const raw = String(mes.getAttribute('mesid') ?? '').trim();
+    if (!/^\d+$/.test(raw)) return NaN;
+    const id = Number(raw);
+    return Number.isSafeInteger(id) ? id : NaN;
+  }
+
+  function syncDiscFallbackFontSize(container) {
+    const rootEl = doc.documentElement;
+    if (!rootEl || typeof hostWin.getComputedStyle !== 'function') return;
+    const sample = (container || locateChatRoot())?.querySelector?.(`div.mes[mesid] .${CLS.mesBtn}`);
+    if (!sample) return;
+    try {
+      if (rootEl.style.getPropertyValue('--jzj-disc-fs')) {
+        rootEl.style.removeProperty('--jzj-disc-fs');
+      }
+      const fs = parseFloat(hostWin.getComputedStyle(sample)?.fontSize);
+      if (Number.isFinite(fs) && fs < 6) {
+        const sib = Array.from(sample.parentElement?.children || []).find(
+          el => el !== sample && el.classList?.contains('mes_button'),
+        );
+        const bFs = sib ? parseFloat(hostWin.getComputedStyle(sib, '::before')?.fontSize) : NaN;
+        const resolved = Number.isFinite(bFs) && bFs >= 8 ? Math.round(bFs * 0.96 * 10) / 10 : 14;
+        rootEl.style.setProperty('--jzj-disc-fs', `${resolved}px`);
+      }
+    } catch { /* ignore */ }
+  }
+
   function syncDiscButtons() {
     const container = locateChatRoot();
     if (!container) return;
     container.querySelectorAll(`div.mes[mesid] .${CLS.mesBtn}`).forEach(btn => {
-      const mes = btn.closest('div.mes[mesid]');
-      const id = mes ? Number(mes.getAttribute('mesid')) : NaN;
+      const id = parseValidMesId(btn);
       const saved = Number.isInteger(id) && state.currentChatClipIds.has(id);
       btn.classList.toggle('is-saved', saved);
       btn.title = saved ? '已收录（单击编辑 · 长按打开间奏集）' : '单击收录片段 · 长按打开间奏集';
     });
+    syncDiscFallbackFontSize(container);
   }
 
   async function refreshCurrentChatMarkers() {
@@ -8389,7 +8437,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     const extra = mesEl.querySelector('.extraMesButtons');
     if (!extra) return false;
     const existing = extra.querySelector(`.${CLS.mesBtn}`);
-    const mesId = Number(mesEl.getAttribute('mesid'));
+    const mesId = parseValidMesId(mesEl);
     const saved = Number.isInteger(mesId) && state.currentChatClipIds.has(mesId);
     if (existing) {
       existing.classList.toggle('is-saved', saved);
@@ -8400,11 +8448,9 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     btn.className = `mes_button interactable ${CLS.mesBtn}${saved ? ' is-saved' : ''}`;
     btn.innerHTML = SVG.discFill;
     btn.title = saved ? '已收录（单击编辑 · 长按打开间奏集）' : '单击收录片段 · 长按打开间奏集';
+    btn.setAttribute('role', 'button');
     btn.setAttribute('tabindex', '0');
     btn.setAttribute('draggable', 'false');
-    btn.addEventListener('touchstart', ev => {
-      if (ev.touches && ev.touches.length === 1 && ev.cancelable) ev.preventDefault();
-    }, { passive: false });
     extra.appendChild(btn);
     return true;
   }
@@ -8422,6 +8468,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
 
     let activeBtn = null;
     let lpTimer = 0;
+    let touchUpFallbackTimer = 0;
     let lpFired = false;
     let suppressClickUntil = 0;
     let pressing = false;
@@ -8439,6 +8486,14 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       return t.parentElement?.closest?.(`.${CLS.mesBtn}`) ?? null;
     };
 
+    const clearTouchUpFallback = () => {
+      if (touchUpFallbackTimer) {
+        try { hostClearTimeout(touchUpFallbackTimer); } catch { clearTimeout(touchUpFallbackTimer); }
+        state.lpTimers.delete(touchUpFallbackTimer);
+        touchUpFallbackTimer = 0;
+      }
+    };
+
     const clearLpTimer = () => {
       if (lpTimer) {
         try { hostClearTimeout(lpTimer); } catch { clearTimeout(lpTimer); }
@@ -8449,6 +8504,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
 
     const cancelLp = () => {
       clearLpTimer();
+      clearTouchUpFallback();
       pressing = false;
       activePointerId = null;
       if (activeBtn) {
@@ -8479,6 +8535,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     };
 
     const beginLp = (btn, cx, cy, pid = null) => {
+      clearTouchUpFallback();
       if (pressing && activeBtn === btn) return;
       cancelLp();
       activeBtn = btn;
@@ -8506,6 +8563,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     };
 
     const finishHoldRelease = ev => {
+      clearTouchUpFallback();
       const wasHolding = state.lpFingerDown || lpFired;
       if (wasHolding) {
         const now = Date.now();
@@ -8539,8 +8597,6 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         cancelLp();
         return;
       }
-      // 阻止安卓 Chrome「点按搜索 (Touch to Search)」穿透抓取相邻楼层号弹出底部 Google 搜索栏
-      if (ev.cancelable) ev.preventDefault();
       touchDownTs = lastTouchTs;
       touchMovedOut = false;
       beginLp(btn, ev.touches[0].clientX, ev.touches[0].clientY, null);
@@ -8558,6 +8614,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     };
 
     const onTouchEnd = ev => {
+      clearTouchUpFallback();
       const tapBtn = (!state.lpFingerDown && !lpFired && !touchMovedOut && pressing && activeBtn) ? activeBtn : null;
       if (pressing || touchDownTs > 0 || state.lpFingerDown || lpFired) {
         lastTouchTs = Date.now();
@@ -8565,21 +8622,21 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       }
       finishHoldRelease(ev);
       if (tapBtn) {
-        const now = Date.now();
-        suppressClickUntil = now + 450;
-        if (ev) {
-          if (ev.cancelable) ev.preventDefault();
-          ev.stopPropagation();
-        }
-        const m = tapBtn.closest('div.mes[mesid]');
-        const id = m ? Number(m.getAttribute('mesid')) : NaN;
+        const id = parseValidMesId(tapBtn);
         if (!Number.isNaN(id)) {
+          suppressClickUntil = Date.now() + 450;
+          if (ev) {
+            if (ev.cancelable) ev.preventDefault();
+            ev.stopPropagation();
+          }
           runSafeAction(() => openClipEditor({ mode: 'create', messageId: id }), 'openClipEditor');
         }
       }
     };
 
     const onTouchCancel = () => {
+      clearTouchUpFallback();
+      touchDownTs = 0;
       if (state.lpFingerDown || lpFired) {
         const now = Date.now();
         lastTouchTs = now;
@@ -8615,9 +8672,21 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     };
 
     const onPointerUp = ev => {
-      if (ev.pointerType === 'touch' && (pressing || touchDownTs > 0 || state.lpFingerDown || lpFired)) {
+      // 移动端 Chromium 的 pointerup 比 touchend 先触发约 1ms：触屏指针交由紧随其后的 touchend 统一结算单击/长按，避免提前清空 activeBtn
+      if (ev.pointerType === 'touch') {
         lastTouchTs = Date.now();
-        touchDownTs = 0;
+        if (pressing || touchDownTs > 0 || state.lpFingerDown || lpFired) {
+          clearTouchUpFallback();
+          const ft = hostSetTimeout(() => {
+            state.lpTimers.delete(ft);
+            if (touchUpFallbackTimer === ft) touchUpFallbackTimer = 0;
+            touchDownTs = 0;
+            finishHoldRelease(null);
+          }, 64);
+          touchUpFallbackTimer = ft;
+          state.lpTimers.add(ft);
+        }
+        return;
       }
       finishHoldRelease(ev);
     };
@@ -8673,8 +8742,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       ev.preventDefault();
       ev.stopPropagation();
       ev.stopImmediatePropagation?.();
-      const m = btn.closest('div.mes[mesid]');
-      const id = m ? Number(m.getAttribute('mesid')) : NaN;
+      const id = parseValidMesId(btn);
       if (!Number.isNaN(id)) {
         runSafeAction(() => openClipEditor({ mode: 'create', messageId: id }), 'openClipEditor');
       }
@@ -8722,21 +8790,39 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     }
     state.chatMountRetryTimer = 0;
     container.querySelectorAll('div.mes[mesid]').forEach(m => ensureMesDiscButton(m));
+    syncDiscFallbackFontSize(container);
     if (state.chatObserver) { state.chatObserver.disconnect(); state.chatObserver = null; }
     const MO = hostWin.MutationObserver ?? MutationObserver;
     state.chatObserver = new MO(records => {
+      let addedAny = false;
       for (const rec of records) {
+        const tgt = rec.target && rec.target.nodeType === 1 ? rec.target : null;
+        if (tgt?.closest?.('.mes_text, .mes_reasoning')) continue;
         for (const node of rec.addedNodes) {
           if (!node || node.nodeType !== 1) continue;
-          if (typeof node.matches === 'function' && node.matches('div.mes[mesid]')) {
-            ensureMesDiscButton(node);
-            continue;
+          if (typeof node.matches === 'function') {
+            if (node.matches('div.mes[mesid]')) {
+              if (ensureMesDiscButton(node)) addedAny = true;
+              continue;
+            }
+            if (node.matches('.extraMesButtons, .mes_buttons, .ch_name')) {
+              const parentMes = node.closest('div.mes[mesid]');
+              if (parentMes && ensureMesDiscButton(parentMes)) addedAny = true;
+              continue;
+            }
           }
-          node.querySelectorAll?.('div.mes[mesid]').forEach(m => ensureMesDiscButton(m));
+          node.querySelectorAll?.('div.mes[mesid]').forEach(m => {
+            if (ensureMesDiscButton(m)) addedAny = true;
+          });
+          if (node.querySelector?.('.extraMesButtons')) {
+            const parentMes = node.closest?.('div.mes[mesid]');
+            if (parentMes && ensureMesDiscButton(parentMes)) addedAny = true;
+          }
         }
       }
+      if (addedAny) syncDiscFallbackFontSize(container);
     });
-    state.chatObserver.observe(container, { childList: true });
+    state.chatObserver.observe(container, { childList: true, subtree: true });
   }
 
   // =========================================================================
@@ -14398,7 +14484,13 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         setTimeout(() => { if (isBootActive() && isAnyUiOpen()) applySkinTokens(); }, 460),
       ];
     };
-    state.themeChangeHandler = e => { if (e?.target?.id === 'themes') queueThemeRefresh(); };
+    state.themeChangeHandler = e => {
+      if (e?.target?.id === 'themes') {
+        queueThemeRefresh();
+        const t = setTimeout(() => { if (isBootActive()) syncDiscFallbackFontSize(); }, 160);
+        state.themeSyncTimers.push(t);
+      }
+    };
     doc.addEventListener('change', state.themeChangeHandler, true);
 
     if (!state.rootThemeObserver && doc.documentElement) {
@@ -14438,8 +14530,29 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       logger.warn?.('[JianZouJi] SETTINGS_UPDATED hook warning:', err);
     }
 
-    const subEvent = locateHostMethod('eventOn');
-    const unsubEvent = locateHostMethod('eventRemoveListener');
+    let subEvent = hostWin !== window ? locateHostMethod('eventOn') : null;
+    let unsubEvent = hostWin !== window ? locateHostMethod('eventRemoveListener') : null;
+    if (!subEvent) {
+      const nativeBus = getStContext()?.eventSource;
+      if (nativeBus && typeof nativeBus.on === 'function') {
+        const mapNativeTopic = topic => {
+          const et = getStContext()?.eventTypes || {};
+          if (topic === 'chat_id_changed') return et.CHAT_CHANGED || 'chat_id_changed';
+          if (topic === 'character_selected') return et.CHARACTER_SELECTED || 'character_selected';
+          if (topic === 'more_messages_loaded') return et.MORE_MESSAGES_LOADED || 'more_messages_loaded';
+          return topic;
+        };
+        subEvent = (topic, fn) => nativeBus.on(mapNativeTopic(topic), fn);
+        unsubEvent = (topic, fn) => {
+          const evName = mapNativeTopic(topic);
+          if (typeof nativeBus.removeListener === 'function') nativeBus.removeListener(evName, fn);
+          else if (typeof nativeBus.off === 'function') nativeBus.off(evName, fn);
+        };
+      } else {
+        subEvent = locateHostMethod('eventOn');
+        unsubEvent = locateHostMethod('eventRemoveListener');
+      }
+    }
     if (!subEvent) return;
 
     for (const topic of ['chat_id_changed', 'character_selected', 'more_messages_loaded']) {
