@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         间奏集
-// @version      1.7.3
+// @version      1.7.7
 // @description  剧情片段检索与收纳工具：三大检索归档视图、满框实心黑胶与极简细线图标、5 款无勾呼吸环面板主题、全文上下文段落节选、单图「融底/画幅」无损取景、原生 3x 视网膜长图直绘与多端防丢双备份。
 // @author       Syokino
 // @license      Non-Commercial (个人免费使用，禁止任何形式商用及付费整合包捆绑售卖)
@@ -9,7 +9,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '1.7.3';
+  const VERSION = '1.7.7';
   const INSTANCE_KEY = '__JZJ_INTERLUDE_V1__';
   const BOOT_TOKEN = `jzj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
@@ -27,6 +27,23 @@
   }
 
   const doc = hostWin.document;
+  const IS_NATIVE_HOST = hostWin === window;
+  const rawHostRaf = (hostWin.requestAnimationFrame ?? requestAnimationFrame).bind(hostWin);
+  const rawHostCaf = (hostWin.cancelAnimationFrame ?? cancelAnimationFrame).bind(hostWin);
+  const trackedRafIds = new Set();
+  const hostRaf = fn => {
+    const id = rawHostRaf(ts => {
+      trackedRafIds.delete(id);
+      fn(ts);
+    });
+    trackedRafIds.add(id);
+    return id;
+  };
+  const hostCaf = id => {
+    if (!id) return;
+    trackedRafIds.delete(id);
+    rawHostCaf(id);
+  };
   const notifier = {
     info(...a) { return (window.toastr ?? hostWin.toastr)?.info?.(...a); },
     success(...a) { return (window.toastr ?? hostWin.toastr)?.success?.(...a); },
@@ -64,9 +81,22 @@
     error(...args) { pushDiagLog('ERROR', args); (rawLogger.error ?? console.error).call(rawLogger, ...args); },
   };
 
-  // 同步接管并销毁旧实例，防止热重载并发启动双实例
+  function compareVer(a, b) {
+    const pa = String(a || '0').split('.').map(n => parseInt(n, 10) || 0);
+    const pb = String(b || '0').split('.').map(n => parseInt(n, 10) || 0);
+    for (let i = 0; i < 3; i++) {
+      if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0) ? 1 : -1;
+    }
+    return 0;
+  }
+
+  // 同步接管并销毁旧实例：若主窗口已运行更高版本实例，则旧版本自动让位不反向覆盖
   try {
-    hostWin[INSTANCE_KEY]?.destroy?.();
+    const prevInst = hostWin[INSTANCE_KEY];
+    if (prevInst && prevInst.version && compareVer(prevInst.version, VERSION) > 0) {
+      return;
+    }
+    prevInst?.destroy?.();
   } catch (err) {
     logger.warn?.('[JianZouJi] destroy previous instance warning:', err);
   }
@@ -204,6 +234,7 @@
     ellipsis: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true" style="display:block;flex:none;"><circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/></svg>',
     close: '<svg width="13" height="13" viewBox="0 0 12 12" aria-hidden="true" style="display:block;flex:none;"><path d="M2.6 2.6L9.4 9.4M9.4 2.6L2.6 9.4" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg>',
     closeSm: '<svg width="9" height="9" viewBox="0 0 12 12" aria-hidden="true" style="display:block;flex:none;"><path d="M2.8 2.8L9.2 9.2M9.2 2.8L2.8 9.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+    hintClose: '<svg width="9.5" height="9.5" viewBox="0 0 12 12" aria-hidden="true" style="display:inline-block;vertical-align:-1px;margin:0 1px;flex:none;"><path d="M2.8 2.8L9.2 9.2M9.2 2.8L2.8 9.2" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>',
     plusSm: '<svg width="9.5" height="9.5" viewBox="0 0 12 12" fill="none" aria-hidden="true" style="display:block;flex:none;"><path d="M6 2.1v7.8M2.1 6h7.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
     checkSm: '<svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true" style="display:block;flex:none;"><path d="M2.2 6.3L4.9 9L9.8 3.2" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     chevL: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:block;flex:none;"><path d="m15 18-6-6 6-6"/></svg>',
@@ -667,7 +698,8 @@
       const ctx = getStContext();
       if (ctx && ctx.extensionSettings) {
         ctx.extensionSettings[EXT_SETTINGS_KEY] = JSON.parse(JSON.stringify(snap));
-        state.selfSettingsSaveUntil = Date.now() + 1800;
+        state.lastSelfBackupTs = snap.updatedAt;
+        state.selfSettingsSaveUntil = Date.now() + 4200;
         ctx.saveSettingsDebounced?.();
       }
     } catch (err) {
@@ -1840,7 +1872,7 @@
     if (clip && normalizeChatId(clip.chatId) && normalizeChatId(clip.chatId) === normalizeChatId(readActiveChatId())) {
       const mid = Number(clip.messageId);
       if (Number.isSafeInteger(mid) && mid >= 0) {
-        const liveMsg = state.tavernBridge?.getChatMessages?.(`${mid}`, { include_swipes: false })?.[0]?.message || '';
+        const liveMsg = readFastSingleMessage(mid)?.message || '';
         const liveDom = getRenderedMessageHtml(mid) || '';
         const liveParas = extractCleanParagraphList(liveMsg, liveDom);
         if (liveParas.length > fallbackParas.length && liveParas.length >= 2) {
@@ -2330,8 +2362,11 @@
     });
   }
 
-  async function hardPurgeDeletedDB() {
+  const TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+  async function hardPurgeDeletedDB(olderThanMs = 0) {
     if (!db) await openVaultDatabase();
+    const cutoff = olderThanMs > 0 ? (Date.now() - olderThanMs) : Infinity;
     return new Promise((resolve, reject) => {
       const tx = db.transaction([STORE_CLIPS, STORE_BODIES], 'readwrite');
       const cStore = tx.objectStore(STORE_CLIPS);
@@ -2344,15 +2379,37 @@
         if (!cur) return;
         const rec = cur.value;
         if (rec && rec.deletedAt != null) {
-          if (rec.uid) bStore.delete(rec.uid);
-          cur.delete();
-          count++;
+          const delTs = Number(rec.deletedAt);
+          if (olderThanMs <= 0 || (Number.isFinite(delTs) && delTs > 0 && delTs <= cutoff)) {
+            if (rec.uid) bStore.delete(rec.uid);
+            cur.delete();
+            count++;
+          }
         }
         cur.continue();
       };
       tx.oncomplete = () => resolve(count);
       tx.onerror = () => reject(tx.error);
     });
+  }
+
+  function scheduleIdleTombstoneMaintenance() {
+    if (state.idlePurgeTimer) clearTimeout(state.idlePurgeTimer);
+    state.idlePurgeTimer = setTimeout(() => {
+      state.idlePurgeTimer = 0;
+      if (!isBootActive()) return;
+      const runPurge = () => {
+        state.idlePurgeHandle = 0;
+        if (!isBootActive()) return;
+        hardPurgeDeletedDB(TOMBSTONE_TTL_MS).catch(() => {});
+      };
+      const ric = hostWin.requestIdleCallback ?? window.requestIdleCallback;
+      if (typeof ric === 'function') {
+        state.idlePurgeHandle = ric(runPurge, { timeout: 3000 });
+      } else {
+        runPurge();
+      }
+    }, 4500);
   }
 
   // =========================================================================
@@ -2793,12 +2850,44 @@
     },
   };
 
+  function readHostThemeRawSignature() {
+    try {
+      const rootEl = doc.documentElement;
+      if (!rootEl) return '';
+      const cs = hostWin.getComputedStyle(rootEl);
+      return [
+        rootEl.className || '',
+        rootEl.getAttribute('data-theme') || '',
+        rootEl.getAttribute('data-sf-mode') || '',
+        cs?.getPropertyValue('--SmartThemeBodyColor')?.trim() || '',
+        cs?.getPropertyValue('--SmartThemeBlurTintColor')?.trim() || '',
+        cs?.getPropertyValue('--SmartThemeChatTintColor')?.trim() || '',
+        cs?.getPropertyValue('--SmartThemeQuoteColor')?.trim() || '',
+        cs?.getPropertyValue('--theme-color-1')?.trim() || '',
+      ].join('|');
+    } catch {
+      return '';
+    }
+  }
+
+  function checkAutoThemeFreshness() {
+    if ((uiPrefs.skin || 'auto') !== 'auto' && uiPrefs.exportTheme !== 'auto') return false;
+    const curSig = readHostThemeRawSignature();
+    if (curSig && curSig !== state.cachedAutoHostSig) {
+      state.themeDirty = true;
+      state.cachedAutoPalette = null;
+      state.discFsChecked = false;
+      return true;
+    }
+    return false;
+  }
+
   function resolveSkinPalette(skinKey = uiPrefs.skin) {
     if (propOwned(FIXED_SKIN_PALETTES, skinKey)) {
       return FIXED_SKIN_PALETTES[skinKey];
     }
 
-    // auto: 跟随酒馆智能探测（命中缓存且主题未脏时直接复用，零回流）
+    // auto: 跟随酒馆智能探测（命中缓存且宿主主题签名未变时直接复用，零回流且杜绝启动早期锁死白底）
     if (!state.themeDirty && state.cachedAutoPalette) return state.cachedAutoPalette;
 
     const parseRgbaArr = str => {
@@ -2820,6 +2909,7 @@
     };
 
     let isDark = true;
+    let smartBodyRgb = null;
     let rawText = null;
     let rawBg = null;
     let rawAccent = null;
@@ -2828,13 +2918,15 @@
     try {
       const rootCs = hostWin.getComputedStyle(doc.documentElement);
       const bodyCs = doc.body ? hostWin.getComputedStyle(doc.body) : null;
-      rawText = parseRgb(rootCs.getPropertyValue('--SmartThemeBodyColor')) || parseRgb(bodyCs?.color);
+      smartBodyRgb = parseRgb(rootCs.getPropertyValue('--SmartThemeBodyColor'));
+      rawText = smartBodyRgb || parseRgb(bodyCs?.color);
 
       if (doc.body) {
         for (const expr of ['var(--SmartThemeBlurTintColor)', 'var(--SmartThemeChatTintColor)']) {
           const p = doc.createElement('span');
           p.setAttribute('aria-hidden', 'true');
-          p.style.cssText = `position:fixed!important;left:-9999px!important;top:-9999px!important;width:0!important;height:0!important;opacity:0!important;pointer-events:none!important;background-color:${expr}!important;`;
+          p.style.cssText = 'position:fixed!important;left:-9999px!important;top:-9999px!important;width:0!important;height:0!important;opacity:0!important;pointer-events:none!important;';
+          p.style.setProperty('background-color', expr, 'important');
           doc.body.appendChild(p);
           const parsed = parseRgbaArr(hostWin.getComputedStyle(p)?.backgroundColor);
           p.remove();
@@ -2849,13 +2941,21 @@
         }
       }
 
-      if (rawText) isDark = luma(rawText) >= 135;
-      else if (rawBg) isDark = luma(rawBg) < 135;
+      if (rawBg && rawBg[3] >= 0.20 && luma(rawBg) < 105 && !smartBodyRgb) {
+        isDark = true;
+      } else if (smartBodyRgb) {
+        isDark = luma(smartBodyRgb) >= 135;
+      } else if (rawBg && rawBg[3] >= 0.15) {
+        isDark = luma(rawBg) < 135;
+      } else if (rawText) {
+        isDark = luma(rawText) >= 135;
+      }
 
       if (doc.body) {
         const probe = doc.createElement('span');
         probe.setAttribute('aria-hidden', 'true');
-        probe.style.cssText = `position:fixed!important;left:-9999px!important;top:-9999px!important;width:0!important;height:0!important;opacity:0!important;pointer-events:none!important;color:var(--theme-color-1, var(--SmartThemeQuoteColor, ${isDark ? '#b6a2c9' : '#be869f'}))!important;`;
+        probe.style.cssText = 'position:fixed!important;left:-9999px!important;top:-9999px!important;width:0!important;height:0!important;opacity:0!important;pointer-events:none!important;';
+        probe.style.setProperty('color', `var(--theme-color-1, var(--SmartThemeQuoteColor, ${isDark ? '#b6a2c9' : '#be869f'}))`, 'important');
         doc.body.appendChild(probe);
         rawAccent = parseRgb(hostWin.getComputedStyle(probe)?.color);
         const chroma = c => (c ? (Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2])) / 255 : 0);
@@ -2942,8 +3042,10 @@
       dangerSoft: isDark ? 'rgba(228, 125, 138, 0.16)' : 'rgba(194, 94, 108, 0.13)',
       shadow: isDark ? 'rgba(0, 0, 0, 0.50)' : 'rgba(24, 30, 44, 0.12)',
     };
+    const hostSigNow = readHostThemeRawSignature();
     state.cachedAutoPalette = resolvedAuto;
-    state.themeDirty = false;
+    state.cachedAutoHostSig = hostSigNow;
+    state.themeDirty = !(smartBodyRgb || rawBg);
     return resolvedAuto;
   }
 
@@ -2951,6 +3053,16 @@
     if (bannerCacheDataUrl) return bannerCacheDataUrl;
     if (uiPrefs.bannerUrl) return uiPrefs.bannerUrl;
     return '';
+  }
+
+  function prewarmBannerBitmap(src) {
+    if (!src || typeof Image !== 'function') return;
+    try {
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = src;
+      img.decode?.().catch(() => {});
+    } catch { /* ignore */ }
   }
 
   async function loadBannerFromVault() {
@@ -2961,6 +3073,8 @@
       logger.warn?.('[JianZouJi] loadBannerFromVault failed:', err);
       bannerCacheDataUrl = '';
     }
+    const activeSrc = getActiveBannerSrc();
+    if (activeSrc) prewarmBannerBitmap(activeSrc);
     applyBannerVisuals();
   }
 
@@ -2970,7 +3084,7 @@
 
   function cancelPanTaskRaf(task) {
     if (task && task.rafId) {
-      cancelAnimationFrame(task.rafId);
+      hostCaf(task.rafId);
       activePanRafIds.delete(task.rafId);
       task.rafId = 0;
     }
@@ -3022,7 +3136,7 @@
       }, { once: true });
     }
     if (!task.rafId) {
-      const id = requestAnimationFrame(commit);
+      const id = hostRaf(commit);
       task.rafId = id;
       activePanRafIds.add(id);
     }
@@ -3035,7 +3149,7 @@
   const expMaskSigMap = new WeakMap();
   const fontSwapSeqMap = new WeakMap();
 
-  function applyBannerVisuals() {
+  function applyBannerVisuals({ immediatePan = false } = {}) {
     const src = getActiveBannerSrc();
     const opacity = uiPrefs.bannerOpacity ?? 0.72;
     const reachPct = uiPrefs.bannerReach ?? 36;
@@ -3073,7 +3187,7 @@
         if (!img) {
           img = doc.createElement('img');
           img.className = 'jzj-banner-img';
-          img.decoding = 'sync';
+          img.decoding = 'async';
           img.alt = '';
           layer.appendChild(img);
         }
@@ -3086,7 +3200,7 @@
         layer.style.opacity = String(opacity);
         layer.classList.add('is-active');
         card?.classList.add('is-has-banner');
-        syncImgVerticalPan(img, layer, posY, reachPx);
+        syncImgVerticalPan(img, layer, posY, reachPx, immediatePan);
       } else {
         if (img) {
           img.removeAttribute('src');
@@ -3135,8 +3249,8 @@
   }
 
   function clearSkinSwitchingLock() {
-    if (state.skinSwitchRaf1) { cancelAnimationFrame(state.skinSwitchRaf1); state.skinSwitchRaf1 = 0; }
-    if (state.skinSwitchRaf2) { cancelAnimationFrame(state.skinSwitchRaf2); state.skinSwitchRaf2 = 0; }
+    if (state.skinSwitchRaf1) { hostCaf(state.skinSwitchRaf1); state.skinSwitchRaf1 = 0; }
+    if (state.skinSwitchRaf2) { hostCaf(state.skinSwitchRaf2); state.skinSwitchRaf2 = 0; }
     [
       doc.getElementById(ID.panel), doc.getElementById(ID.reader), doc.getElementById(ID.editor),
       doc.getElementById(ID.cast), doc.getElementById(ID.branch), doc.getElementById(ID.relink),
@@ -3165,7 +3279,55 @@
     }
   }
 
-  function applySkinTokens({ atomic = false } = {}) {
+  function syncBackdropBlurPause() {
+    const topDialogOpen = Boolean(
+      doc.getElementById(ID.editor)
+      || doc.getElementById(ID.cast)
+      || doc.getElementById(ID.branch)
+      || doc.getElementById(ID.relink)
+      || doc.getElementById(ID.exclude)
+      || doc.getElementById(ID.banner)
+      || doc.getElementById(ID.diag)
+      || doc.getElementById(ID.imgPreview)
+      || doc.getElementById(ID.confirm),
+    );
+    const readerEl = doc.getElementById(ID.reader);
+    const readerVisible = Boolean(state.readerOpen || readerEl?.classList.contains('is-open'));
+    const panelEl = ui?.panel || doc.getElementById(ID.panel);
+    panelEl?.classList.toggle('is-blur-paused', readerVisible || topDialogOpen);
+    readerEl?.classList.toggle('is-blur-paused', topDialogOpen);
+  }
+
+  function primeModalSkinBeforeMount(el) {
+    if (!el) return;
+    checkAutoThemeFreshness();
+    const curSkinKey = uiPrefs.skin || 'auto';
+    const isStaticSkin = propOwned(FIXED_SKIN_PALETTES, curSkinKey);
+    const p = resolveSkinPalette(curSkinKey);
+    const skinSig = isStaticSkin
+      ? curSkinKey
+      : `${curSkinKey}|${p.glassBg}|${p.solidBg}|${p.accent}|${p.text}|${p.quote || ''}`;
+    skinSigMap.set(el, skinSig);
+    el.dataset.jzjSkin = curSkinKey;
+    if (!isStaticSkin) {
+      el.dataset.jzjInlineSkin = '1';
+      [
+        ['--jzj-glass', p.glassBg], ['--jzj-bg', p.solidBg], ['--jzj-pop-bg', p.popBg],
+        ['--jzj-btn-hero-bg', p.btnHeroBg], ['--jzj-input-hero-bg', p.inputHeroBg],
+        ['--jzj-input-hero-focus', p.inputHeroFocus], ['--jzj-input-clear-hero', p.inputClearHero],
+        ['--jzj-tray', p.tray], ['--jzj-card', p.card], ['--jzj-card-banner', p.cardBanner || p.card],
+        ['--jzj-card-hover', p.cardHover], ['--jzj-divider', p.divider], ['--jzj-text', p.text],
+        ['--jzj-muted', p.muted], ['--jzj-accent', p.accent], ['--jzj-quote', p.quote || p.accent],
+        ['--jzj-accent-ink', p.accentInk], ['--jzj-accent-soft', p.accentSoft],
+        ['--jzj-accent-soft2', p.accentSoft2], ['--jzj-badge-bg', p.badgeBg],
+        ['--jzj-badge-ink', p.badgeInk], ['--jzj-hl', p.hlBg], ['--jzj-danger', p.danger],
+        ['--jzj-danger-soft', p.dangerSoft], ['--jzj-shadow', p.shadow],
+      ].forEach(([k, v]) => el.style.setProperty(k, v));
+    }
+  }
+
+  function applySkinTokens({ atomic = false, checkFresh = false } = {}) {
+    if (checkFresh) checkAutoThemeFreshness();
     const curSkinKey = uiPrefs.skin || 'auto';
     const isStaticSkin = propOwned(FIXED_SKIN_PALETTES, curSkinKey);
     const p = resolveSkinPalette(curSkinKey);
@@ -3184,8 +3346,8 @@
     ].filter(Boolean);
 
     if (atomic && targets.length) {
-      if (state.skinSwitchRaf1) { cancelAnimationFrame(state.skinSwitchRaf1); state.skinSwitchRaf1 = 0; }
-      if (state.skinSwitchRaf2) { cancelAnimationFrame(state.skinSwitchRaf2); state.skinSwitchRaf2 = 0; }
+      if (state.skinSwitchRaf1) { hostCaf(state.skinSwitchRaf1); state.skinSwitchRaf1 = 0; }
+      if (state.skinSwitchRaf2) { hostCaf(state.skinSwitchRaf2); state.skinSwitchRaf2 = 0; }
       targets.forEach(el => el.classList.add('is-skin-switching'));
     }
 
@@ -3242,9 +3404,9 @@
     syncHostAccentToken(p.accent, atomic ? 120 : 0);
 
     if (atomic && targets.length) {
-      state.skinSwitchRaf1 = requestAnimationFrame(() => {
+      state.skinSwitchRaf1 = hostRaf(() => {
         state.skinSwitchRaf1 = 0;
-        state.skinSwitchRaf2 = requestAnimationFrame(() => {
+        state.skinSwitchRaf2 = hostRaf(() => {
           state.skinSwitchRaf2 = 0;
           if (!isBootActive()) return;
           targets.forEach(el => el.classList.remove('is-skin-switching'));
@@ -3380,10 +3542,12 @@
 /* 3. 全局通用盒模型与 UI 控件字体隔离（排除阅读纸面与卡片正文摘要，保留阅读/酒馆正文韵味） */
 :is(#${ID.panel}, #${ID.reader}, #${ID.editor}, #${ID.cast}, #${ID.branch}, #${ID.relink}, #${ID.exclude}, #${ID.banner}, #${ID.diag}, #${ID.imgPreview}, #${ID.confirm}) {
   box-sizing: border-box;
+  touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
   -webkit-touch-callout: none;
   -webkit-user-select: none;
   user-select: none;
+  ${buildStaticSkinVarsCss(FIXED_SKIN_PALETTES.dark)}
 }
 :is(#${ID.panel} .jzj-snippet, #${ID.panel} .jzj-note-line, #${ID.reader} .jzj-rd-msg, #${ID.reader} .jzj-rd-title, #${ID.reader} .jzj-rd-note-txt, #${ID.editor} .jzj-rd-msg, #${ID.diag} .jzj-diag-pre) {
   -webkit-user-select: text !important;
@@ -3473,6 +3637,10 @@ html body :is(#${ID.panel}, #${ID.reader}, #${ID.editor}, #${ID.cast}, #${ID.bra
   pointer-events: none;
   z-index: 0;
   opacity: 0;
+  transform: translateZ(0);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  contain: layout paint;
   -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.94) 0%, rgba(0, 0, 0, 0.68) 42%, rgba(0, 0, 0, 0.22) 76%, rgba(0, 0, 0, 0) 100%);
   mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.94) 0%, rgba(0, 0, 0, 0.68) 42%, rgba(0, 0, 0, 0.22) 76%, rgba(0, 0, 0, 0) 100%);
 }
@@ -3938,6 +4106,9 @@ html body #${ID.panel} .jzj-shell.is-has-banner input.jzj-input:focus,
   overscroll-behavior: contain;
   overflow-anchor: auto;
   -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  transform: translateZ(0);
+  contain: layout style;
   padding: 6px 14px 14px;
   display: flex;
   flex-direction: column;
@@ -3970,7 +4141,6 @@ html body #${ID.panel} .jzj-shell.is-has-banner input.jzj-input:focus,
   gap: 6px;
   cursor: pointer;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.035);
-  transition: background-color 0.14s ease;
 }
 #${ID.panel} .jzj-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 #${ID.panel} .jzj-card-title-grp { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
@@ -4675,6 +4845,62 @@ html body #${ID.reader} input[type="range"].jzj-range::-moz-range-thumb {
   white-space: nowrap;
 }
 
+.jzj-ed-roll-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 6px 5px 10px;
+  margin: 0 0 1px;
+  border-radius: 8px;
+  background: var(--jzj-tray);
+}
+.jzj-ed-roll-lbl {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--jzj-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.jzj-ed-roll-pills {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  touch-action: pan-x;
+}
+.jzj-ed-roll-pills::-webkit-scrollbar { display: none; }
+.jzj-ed-roll-pill {
+  height: 24px !important;
+  padding: 0 8.5px !important;
+  margin: 0 !important;
+  border: none !important;
+  border-radius: 6px !important;
+  background: transparent !important;
+  color: var(--jzj-muted) !important;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  line-height: 1 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+  white-space: nowrap !important;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.jzj-ed-roll-pill.is-on {
+  background: var(--jzj-accent) !important;
+  color: var(--jzj-accent-ink) !important;
+}
+
 #${ID.editor}.is-body-step [data-ed-meta-card] { display: none !important; }
 #${ID.editor}:not(.is-body-step) [data-ed-body-card] { display: none !important; }
 #${ID.editor}.is-body-step .jzj-rd-card { height: min(86dvh, 780px); max-height: 100%; }
@@ -5200,6 +5426,10 @@ html body #${ID.reader} input[type="range"].jzj-range::-moz-range-thumb {
   overflow-x: hidden;
   overscroll-behavior: contain;
   overflow-anchor: none;
+  -webkit-overflow-scrolling: touch;
+  touch-action: manipulation;
+  transform: translateZ(0);
+  contain: layout style;
   padding: 20px 20px 24px;
 }
 #${ID.reader} .jzj-rd-paper { position: relative; }
@@ -5368,8 +5598,7 @@ html body #${ID.reader} input[type="range"].jzj-range::-moz-range-thumb {
   color: color-mix(in srgb, var(--jzj-accent) 62%, var(--jzj-text));
   letter-spacing: 0.02em;
 }
-#${ID.reader} .jzj-note-q,
-.jzj-exp-stage .jzj-note-q {
+#${ID.reader} .jzj-note-q {
   display: inline-flex;
   align-items: center;
   color: var(--jzj-accent);
@@ -5785,7 +6014,7 @@ html body #${ID.reader} input.jzj-exp-input {
   color: color-mix(in srgb, var(--exp-accent) 64%, var(--exp-text));
   letter-spacing: 0.02em;
 }
-.jzj-exp-stage .jzj-note-q { color: var(--exp-accent); }
+.jzj-exp-stage .jzj-note-q { display: inline-flex; align-items: center; color: var(--exp-accent); opacity: 0.56; vertical-align: 0.14em; }
 .jzj-exp-stage .jzj-exp-msg { font-size: var(--exp-fs, 15px) !important; line-height: 1.88 !important; color: var(--exp-text) !important; text-align: justify; text-justify: inter-ideograph; word-break: break-word; padding: 0 !important; margin: 0 !important; max-width: 100% !important; }
 .jzj-exp-stage .jzj-exp-msg :is(p, li, blockquote) { font-size: inherit; line-height: inherit; }
 .jzj-exp-stage .jzj-exp-msg p { margin: 0 0 0.9em; text-align: justify; text-justify: inter-ideograph; }
@@ -5952,6 +6181,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
 @media (hover: hover) and (pointer: fine) {
   #${ID.panel} .jzj-icon-btn:hover { background: var(--jzj-accent-soft) !important; }
   #${ID.panel} .jzj-pop-item:hover { background: var(--jzj-accent-soft) !important; }
+  #${ID.panel} .jzj-card, #${ID.panel} .jzj-col-card { transition: background-color 0.14s ease; }
   #${ID.panel} .jzj-card:hover, #${ID.panel} .jzj-col-card:hover { background: var(--jzj-card-hover); }
   #${ID.panel} .jzj-cbtn:not(.is-disabled):hover { opacity: 1; color: var(--jzj-text) !important; background: var(--jzj-tray) !important; }
   #${ID.panel} .jzj-cbtn.is-danger:not(.is-disabled):hover { color: var(--jzj-danger) !important; background: var(--jzj-danger-soft) !important; }
@@ -5960,6 +6190,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
   .jzj-ex-chip-del:hover { color: var(--jzj-danger) !important; background: var(--jzj-danger-soft) !important; opacity: 1; }
   .jzj-ed-tail-btn:not(.is-on):hover { background: var(--jzj-accent-soft2) !important; color: var(--jzj-accent) !important; }
   .jzj-body-entry:hover { background: var(--jzj-accent-soft) !important; }
+  .jzj-ed-roll-pill:not(.is-on):hover { background: var(--jzj-accent-soft) !important; color: var(--jzj-text) !important; }
   .jzj-mini-act:hover { background: var(--jzj-accent-soft) !important; color: var(--jzj-accent) !important; }
   .jzj-exw-fold:hover { opacity: 0.92; background: var(--jzj-accent-soft); }
   #${ID.panel} .jzj-load-more-btn:hover { background: var(--jzj-accent-soft) !important; }
@@ -6045,6 +6276,9 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     readerOpenSeq: 0,
     themeDirty: true,
     cachedAutoPalette: null,
+    cachedAutoHostSig: '',
+    discFsChecked: false,
+    lastSelfBackupTs: 0,
     selfSettingsSaveUntil: 0,
     purgingMetaBusy: false,
     removingClipUids: new Set(),
@@ -6065,10 +6299,17 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     discGestureCleanup: null,
     readerImgTimers: new Set(),
     searchPlainCache: new Map(),
+    rawInspectHtmlCache: new Map(),
+    searchBaseCache: { sig: '', chatHash: 0, matches: [] },
+    siPrefetchTimer: 0,
+    resultsScrollRaf: 0,
     pollReadyTimer: 0,
     qrRetryTimer: 0,
     menuRetryTimer: 0,
     chatMountRetryTimer: 0,
+    chatObserverRaf: 0,
+    idlePurgeTimer: 0,
+    idlePurgeHandle: 0,
     liveFilterTimer: 0,
     maskDebounceTimer: 0,
     prefetchAdjTimer: 0,
@@ -6116,8 +6357,16 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       try { state.vvCleanups[key](); } catch { /* ignore */ }
       delete state.vvCleanups[key];
     }
+    let vvRaf = 0;
+    let lastGeomSig = '';
+    const isTargetVisible = () => {
+      if (!el || !el.isConnected) return false;
+      if (el.id === ID.panel || el.id === ID.reader) return el.classList.contains('is-open');
+      return true;
+    };
     const sync = () => {
-      if (!el || !el.isConnected) return;
+      vvRaf = 0;
+      if (!isTargetVisible()) return;
       const r = getVisualViewportRect();
       const layoutW = Math.max(
         r.width,
@@ -6137,6 +6386,9 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       const targetLeft = kbActive ? 0 : r.left;
       const targetW = Math.max(280, layoutW + bleedX);
       const targetH = Math.max(320, layoutH + bleedY);
+      const geomSig = `${targetTop}|${targetLeft}|${targetW}|${targetH}|${kbActive ? 1 : 0}|${r.top}|${r.height}`;
+      if (geomSig === lastGeomSig) return;
+      lastGeomSig = geomSig;
 
       // 显式写入像素宽高：即使宿主 body 被其它插件施加 transform/filter 且自身高度为 0px，也能 100% 撑满全屏，同时向下出血 4px 彻底消除安卓手势条上方 1px 亚像素白缝
       el.style.setProperty('top', `${targetTop}px`, 'important');
@@ -6147,9 +6399,8 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       el.style.removeProperty('bottom');
 
       try {
-        const csDisp = hostWin.getComputedStyle(el)?.display;
-        if (csDisp && csDisp !== 'none') {
-          const actual = el.getBoundingClientRect();
+        const actual = el.getBoundingClientRect();
+        if (actual.width > 0 || actual.height > 0) {
           const dx = actual.left - targetLeft;
           const dy = actual.top - targetTop;
           if (Math.abs(dx) > 0.5) {
@@ -6171,18 +6422,23 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         el.style.removeProperty('padding-bottom');
       }
     };
+    const scheduleSync = () => {
+      if (vvRaf) return;
+      vvRaf = hostRaf(sync);
+    };
     sync();
     const vv = hostWin.visualViewport;
-    hostWin.addEventListener('resize', sync);
+    hostWin.addEventListener('resize', scheduleSync, { passive: true });
     if (vv) {
-      vv.addEventListener('resize', sync);
-      vv.addEventListener('scroll', sync);
+      vv.addEventListener('resize', scheduleSync, { passive: true });
+      vv.addEventListener('scroll', scheduleSync, { passive: true });
     }
     state.vvCleanups[key] = () => {
-      hostWin.removeEventListener('resize', sync);
+      if (vvRaf) { hostCaf(vvRaf); vvRaf = 0; }
+      hostWin.removeEventListener('resize', scheduleSync);
       if (vv) {
-        vv.removeEventListener('resize', sync);
-        vv.removeEventListener('scroll', sync);
+        vv.removeEventListener('resize', scheduleSync);
+        vv.removeEventListener('scroll', scheduleSync);
       }
       if (el) {
         el.style.removeProperty('padding-top');
@@ -6215,13 +6471,24 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     }
 
     if (state.pollReadyTimer) { clearTimeout(state.pollReadyTimer); state.pollReadyTimer = 0; }
-    if (state.filterFadeRaf) { cancelAnimationFrame(state.filterFadeRaf); state.filterFadeRaf = 0; }
-    if (state.autoPrewarmRaf) { cancelAnimationFrame(state.autoPrewarmRaf); state.autoPrewarmRaf = 0; }
+    if (state.filterFadeRaf) { hostCaf(state.filterFadeRaf); state.filterFadeRaf = 0; }
+    if (state.autoPrewarmRaf) { hostCaf(state.autoPrewarmRaf); state.autoPrewarmRaf = 0; }
+    if (state.chatObserverRaf) { hostCaf(state.chatObserverRaf); state.chatObserverRaf = 0; }
+    if (state.resultsScrollRaf) { hostCaf(state.resultsScrollRaf); state.resultsScrollRaf = 0; }
+    if (state.siPrefetchTimer) { clearTimeout(state.siPrefetchTimer); state.siPrefetchTimer = 0; }
+    if (state.idlePurgeTimer) { clearTimeout(state.idlePurgeTimer); state.idlePurgeTimer = 0; }
+    if (state.idlePurgeHandle) {
+      const cic = hostWin.cancelIdleCallback ?? window.cancelIdleCallback;
+      if (typeof cic === 'function') { try { cic(state.idlePurgeHandle); } catch { /* ignore */ } }
+      state.idlePurgeHandle = 0;
+    }
     clearSkinSwitchingLock();
     if (state.hostAccentTimer) { clearTimeout(state.hostAccentTimer); state.hostAccentTimer = 0; }
     state.lastAppliedHostAccent = '';
-    activePanRafIds.forEach(id => cancelAnimationFrame(id));
+    activePanRafIds.forEach(id => hostCaf(id));
     activePanRafIds.clear();
+    trackedRafIds.forEach(id => rawHostCaf(id));
+    trackedRafIds.clear();
     [state.qrRetryTimer, state.menuRetryTimer, state.chatMountRetryTimer, state.liveFilterTimer, state.maskDebounceTimer, state.prefetchAdjTimer]
       .forEach(t => { if (t) clearTimeout(t); });
     state.qrRetryTimer = 0;
@@ -6243,6 +6510,8 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     state.themeSyncTimers.forEach(t => clearTimeout(t));
     state.themeSyncTimers = [];
     state.searchPlainCache.clear();
+    state.rawInspectHtmlCache.clear();
+    state.searchBaseCache = { sig: '', chatHash: 0, matches: [] };
     Object.keys(state.vvCleanups).forEach(k => unbindViewportSync(k));
     if (typeof state.extMenuSyncCleanup === 'function') {
       try { state.extMenuSyncCleanup(); } catch { /* ignore */ }
@@ -6308,7 +6577,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     ui = null;
   }
 
-  hostWin[INSTANCE_KEY] = { destroy, token: BOOT_TOKEN, version: VERSION };
+  hostWin[INSTANCE_KEY] = { destroy, token: BOOT_TOKEN, version: VERSION, isNativeHost: IS_NATIVE_HOST };
 
   async function pollHostReady(probeFn, limitMs = 15000, stepMs = 140) {
     const deadline = Date.now() + limitMs;
@@ -6360,7 +6629,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     const isSameChat = !crossChat || Boolean(activeChatNorm && clipChatNorm && activeChatNorm === clipChatNorm);
 
     if (isSameChat) {
-      const maxFloor = state.tavernBridge?.getLastMessageId?.();
+      const maxFloor = readFastLastMessageId();
       if (Number.isInteger(maxFloor) && maxFloor >= 0 && floorNum > maxFloor) {
         const chatArr = getStContext()?.chat;
         const fb = Array.isArray(chatArr)
@@ -6469,6 +6738,83 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       role: trueRole,
       is_hidden: isHidden,
     };
+  }
+
+  function computeFastChatChecksum(maxFloor) {
+    const c = getStContext()?.chat;
+    if (!Array.isArray(c) || !c.length) return 0;
+    const end = Math.min(c.length - 1, Number.isInteger(maxFloor) && maxFloor >= 0 ? maxFloor : c.length - 1);
+    let h = (end + 1) | 0;
+    for (let i = 0; i <= end; i++) {
+      const item = c[i];
+      if (!item) continue;
+      const s = typeof item.mes === 'string' ? item.mes : '';
+      const len = s.length;
+      const sw = Number(item.swipe_id) || 0;
+      const flags = (item.is_system ? 2 : 0) | (item.is_user ? 1 : 0);
+      h = (((h * 31) + len) ^ (sw << 3) ^ flags) | 0;
+      if (len > 0) {
+        const c0 = s.charCodeAt(0);
+        const c1 = s.charCodeAt(len >> 2);
+        const c2 = s.charCodeAt(len >> 1);
+        const c3 = s.charCodeAt((len * 3) >> 2);
+        const c4 = s.charCodeAt(len - 1);
+        h = (((h * 33) + c0 + (c1 << 2) + (c2 << 4) + (c3 << 6) + (c4 << 8))) | 0;
+      }
+    }
+    return h >>> 0;
+  }
+
+  function readFastLastMessageId() {
+    const c = getStContext()?.chat;
+    if (Array.isArray(c)) return c.length ? c.length - 1 : -1;
+    const fb = state.tavernBridge?.getLastMessageId?.();
+    return Number.isInteger(fb) ? fb : -1;
+  }
+
+  function readFastSingleMessage(messageId) {
+    const mid = Number(messageId);
+    if (!Number.isInteger(mid) || mid < 0) return null;
+    const ctx = getStContext();
+    const c = ctx?.chat;
+    if (Array.isArray(c)) {
+      const item = c[mid];
+      if (!item) return null;
+      return normalizeBridgeChatMessage({
+        message_id: mid,
+        name: item.name || '',
+        role: item.is_system ? 'system' : (item.is_user ? 'user' : 'assistant'),
+        is_hidden: Boolean(item.is_system),
+        message: String(item.mes ?? ''),
+      }, ctx);
+    }
+    const raw = state.tavernBridge?.getChatMessages?.(`${mid}`, { include_swipes: false })?.[0] || null;
+    return raw ? normalizeBridgeChatMessage(raw, ctx) : null;
+  }
+
+  function readFastAllChatMessages(maxFloor) {
+    const ctx = getStContext();
+    const c = ctx?.chat;
+    if (Array.isArray(c)) {
+      const end = Math.min(c.length - 1, Number.isInteger(maxFloor) ? maxFloor : c.length - 1);
+      const out = new Array(Math.max(0, end + 1));
+      let w = 0;
+      for (let i = 0; i <= end; i++) {
+        const item = c[i];
+        if (!item) continue;
+        out[w++] = normalizeBridgeChatMessage({
+          message_id: i,
+          name: item.name || '',
+          role: item.is_system ? 'system' : (item.is_user ? 'user' : 'assistant'),
+          is_hidden: Boolean(item.is_system),
+          message: String(item.mes ?? ''),
+        }, ctx);
+      }
+      if (w !== out.length) out.length = w;
+      return out;
+    }
+    const rawMsgs = state.tavernBridge?.getChatMessages?.(`0-${maxFloor}`, { include_swipes: false }) || [];
+    return rawMsgs.map(m => normalizeBridgeChatMessage(m, ctx));
   }
 
   function formatShortTime(ts) {
@@ -6795,9 +7141,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
   function closeConfirmDialog(val = false) {
     unbindViewportSync('confirm');
     doc.getElementById(ID.confirm)?.remove();
-    if (!doc.getElementById(ID.imgPreview)) {
-      doc.getElementById(ID.reader)?.classList.remove('is-blur-paused');
-    }
+    syncBackdropBlurPause();
     if (typeof state.confirmResolve === 'function') {
       const res = state.confirmResolve;
       state.confirmResolve = null;
@@ -6824,9 +7168,9 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
           </div>
         </div>
       `;
-      doc.getElementById(ID.reader)?.classList.add('is-blur-paused');
+      primeModalSkinBeforeMount(wrap);
       doc.body.appendChild(wrap);
-      applySkinTokens();
+      syncBackdropBlurPause();
       bindViewportSync(wrap, 'confirm');
       wrap.addEventListener('click', e => {
         e.stopPropagation();
@@ -6839,6 +7183,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
   function closeDiagModal() {
     unbindViewportSync('diag');
     doc.getElementById(ID.diag)?.remove();
+    syncBackdropBlurPause();
   }
 
   function runSafeAction(fn, label = 'action') {
@@ -6870,7 +7215,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     const ctx = safeRead(() => getStContext(), null);
     const chatId = safeRead(() => readActiveChatId(), null);
     const charId = safeRead(() => readActiveCharIndex(), null);
-    const lastMesId = safeRead(() => state.tavernBridge?.getLastMessageId?.(), null);
+    const lastMesId = safeRead(() => readFastLastMessageId(), null);
     const domMesCount = safeRead(() => locateChatRoot()?.querySelectorAll?.('div.mes[mesid]')?.length ?? 0, 0);
     const discBtnCount = safeRead(() => locateChatRoot()?.querySelectorAll?.(`.${CLS.mesBtn}`)?.length ?? 0, 0);
     const extMenuMounted = safeRead(() => Boolean(doc.getElementById(ID.menuBtn)), false);
@@ -6982,8 +7327,9 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         </div>
       </div>
     `;
+    primeModalSkinBeforeMount(wrap);
     doc.body.appendChild(wrap);
-    applySkinTokens();
+    syncBackdropBlurPause();
     bindViewportSync(wrap, 'diag');
 
     const preEl = wrap.querySelector('[data-dg-pre]');
@@ -7040,10 +7386,13 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
   function closeExcludeModal() {
     unbindViewportSync('exclude');
     doc.getElementById(ID.exclude)?.remove();
+    syncBackdropBlurPause();
   }
 
   function notifyExcludeRulesUpdated() {
     state.searchPlainCache.clear();
+    state.rawInspectHtmlCache.clear();
+    state.searchBaseCache = { sig: '', chatHash: 0, matches: [] };
     if (ui?.panel?.classList.contains('is-open')) {
       if (state.activeTab === 'search' && ui.input?.value?.trim()) {
         executeChatSearch();
@@ -7131,8 +7480,9 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         </div>
       </div>
     `;
+    primeModalSkinBeforeMount(wrap);
     doc.body.appendChild(wrap);
-    applySkinTokens();
+    syncBackdropBlurPause();
     bindViewportSync(wrap, 'exclude');
 
     const optsBox = wrap.querySelector('[data-ex-opts]');
@@ -7346,6 +7696,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     }
     unbindViewportSync('banner');
     doc.getElementById(ID.banner)?.remove();
+    syncBackdropBlurPause();
   }
 
   function openBannerModal() {
@@ -7386,8 +7737,9 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         </div>
       </div>
     `;
+    primeModalSkinBeforeMount(wrap);
     doc.body.appendChild(wrap);
-    applySkinTokens();
+    syncBackdropBlurPause();
     bindViewportSync(wrap, 'banner');
 
     const prevEl = wrap.querySelector('[data-bn-prev]');
@@ -7608,6 +7960,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
   function closeCastModal() {
     unbindViewportSync('cast');
     doc.getElementById(ID.cast)?.remove();
+    syncBackdropBlurPause();
   }
 
   function openCastModal(cardKey) {
@@ -7626,7 +7979,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
           <button type="button" class="jzj-dlg-close" data-cm-close>${SVG.close}</button>
         </div>
         <div class="jzj-dlg-body">
-          <div class="jzj-hint" style="line-height:1.5;">按当前角色卡独立保存，空格分隔可批量添加；点 × 可从本卡永久移除。</div>
+          <div class="jzj-hint" style="line-height:1.5;">按当前角色卡独立保存，空格分隔可批量添加；点 ${SVG.hintClose} 可从本卡永久移除。</div>
           <div class="jzj-chip-box jzj-chip-box--modal" data-cm-list></div>
           <div class="jzj-add-row">
             <input type="text" class="jzj-f-input" data-cm-input placeholder="输入人物名称（空格分隔，可批量添加）" />
@@ -7635,8 +7988,9 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         </div>
       </div>
     `;
+    primeModalSkinBeforeMount(wrap);
     doc.body.appendChild(wrap);
-    applySkinTokens();
+    syncBackdropBlurPause();
     bindViewportSync(wrap, 'cast');
 
     let list = [...curList];
@@ -7694,7 +8048,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
           <button type="button" class="jzj-dlg-close" data-tm-close>${SVG.close}</button>
         </div>
         <div class="jzj-dlg-body">
-          <div class="jzj-hint" style="line-height:1.5;">新增标签将存入常用库供收录时一键点选（未绑片段前不占角色筛选条）；点 × 可全局永久移除。</div>
+          <div class="jzj-hint" style="line-height:1.5;">新增标签将存入常用库供收录时一键点选（未绑片段前不占角色筛选条）；点 ${SVG.hintClose} 可全局永久移除。</div>
           <div class="jzj-chip-box jzj-chip-box--modal" data-tm-list></div>
           <div class="jzj-add-row">
             <input type="text" class="jzj-f-input" data-tm-input placeholder="例如：重逢 伏笔 名场面" />
@@ -7703,8 +8057,9 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         </div>
       </div>
     `;
+    primeModalSkinBeforeMount(wrap);
     doc.body.appendChild(wrap);
-    applySkinTokens();
+    syncBackdropBlurPause();
     bindViewportSync(wrap, 'cast');
 
     let list = [...curList];
@@ -7769,7 +8124,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     textareaEl.addEventListener('focus', () => { focused = true; sync(); });
     textareaEl.addEventListener('input', sync);
     textareaEl.addEventListener('blur', () => { focused = false; sync(); });
-    requestAnimationFrame(sync);
+    hostRaf(() => { if (isBootActive() && textareaEl.isConnected) sync(); });
     return sync;
   }
 
@@ -8118,67 +8473,395 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     };
   }
 
+  function cloneClipPlainSnapshot(obj) {
+    if (!obj || typeof obj !== 'object') return null;
+    const snap = {};
+    Object.keys(obj).forEach(k => {
+      const v = obj[k];
+      if (Array.isArray(v)) snap[k] = v.map(item => (item && typeof item === 'object' ? { ...item } : item));
+      else if (v && typeof v === 'object') snap[k] = { ...v };
+      else snap[k] = v;
+    });
+    return snap;
+  }
+
+  function restoreClipFromSnapshot(target, snap) {
+    if (!target || !snap) return;
+    Object.keys(target).forEach(k => { if (!propOwned(snap, k)) delete target[k]; });
+    Object.assign(target, snap);
+  }
+
+  function refreshActiveOpenViewsAfterClipChange({ preserveScroll = true } = {}) {
+    if (!ui?.panel?.classList.contains('is-open')) return;
+    if (state.activeTab === 'clips') renderClipsView({ preserveScroll });
+    else if (state.activeTab === 'collections') renderCollectionsView({ preserveScroll });
+    else if (state.activeTab === 'search') renderSearchResults(state.searchHits, ui?.input?.value?.trim() || '', { preserveScroll });
+  }
+
+  function upsertClipInMemoryState(clipObj, { renderOpenPanel = true } = {}) {
+    if (!clipObj || !clipObj.uid) return;
+    const { meta, hasBody } = splitClipForVault(clipObj);
+    clipObj.tags = meta.tags;
+    clipObj.castTags = meta.castTags;
+    clipObj.previewText = meta.previewText;
+    clipObj.hasCustomImage = meta.hasCustomImage;
+    clipObj.hasImages = meta.hasImages;
+    clipObj.coverThumbnail = meta.coverThumbnail;
+    if (hasBody) clipObj.__hydrated = true;
+
+    const activeChatNorm = normalizeChatId(readActiveChatId());
+    const clipChatNorm = normalizeChatId(clipObj.chatId);
+    const isCurChat = activeChatNorm ? (clipChatNorm === activeChatNorm) : !clipChatNorm;
+
+    if (state.clipsLoaded || state.allClipsCache.length > 0) {
+      const idxAll = state.allClipsCache.findIndex(c => c && c.uid === clipObj.uid);
+      if (idxAll >= 0) {
+        if (state.allClipsCache[idxAll] !== clipObj) Object.assign(state.allClipsCache[idxAll], clipObj);
+      } else {
+        state.allClipsCache.push(clipObj);
+      }
+    }
+    if (state.clipsLoaded && state.clipsChatNorm === activeChatNorm) {
+      const idxCur = state.clips.findIndex(c => c && c.uid === clipObj.uid);
+      if (isCurChat) {
+        if (idxCur >= 0) {
+          if (state.clips[idxCur] !== clipObj) Object.assign(state.clips[idxCur], clipObj);
+        } else {
+          state.clips.push(clipObj);
+        }
+      } else if (idxCur >= 0) {
+        state.clips.splice(idxCur, 1);
+      }
+    }
+    state.colGroupsCache = null;
+    if (isCurChat && Number.isInteger(Number(clipObj.messageId))) {
+      state.currentChatClipIds.add(Number(clipObj.messageId));
+      syncDiscButtons();
+    }
+    if (renderOpenPanel) refreshActiveOpenViewsAfterClipChange({ preserveScroll: true });
+  }
+
+  function removeClipFromMemoryState(uid, { renderOpenPanel = true, fallbackClip = null } = {}) {
+    if (!uid) return { removedAll: null, removedCur: null, prevMesId: null, hadMesMarker: false };
+    let removedAll = null;
+    let removedCur = null;
+    const idxAll = state.allClipsCache.findIndex(c => c && c.uid === uid);
+    if (idxAll >= 0) removedAll = state.allClipsCache.splice(idxAll, 1)[0];
+    const idxCur = state.clips.findIndex(c => c && c.uid === uid);
+    if (idxCur >= 0) removedCur = state.clips.splice(idxCur, 1)[0];
+    const ref = removedCur || removedAll || fallbackClip;
+    const activeChatNorm = normalizeChatId(readActiveChatId());
+    const refChatNorm = ref ? normalizeChatId(ref.chatId) : '';
+    const isCurChat = ref ? (activeChatNorm ? refChatNorm === activeChatNorm : !refChatNorm) : false;
+    const mesNum = ref ? Number(ref.messageId) : NaN;
+    const hadMesMarker = isCurChat && Number.isInteger(mesNum) && state.currentChatClipIds.has(mesNum);
+    if (hadMesMarker) {
+      const stillHasSameFloor = state.clipsLoaded
+        ? state.clips.some(c => c && !c.deletedAt && Number(c.messageId) === mesNum)
+        : state.allClipsCache.some(c => {
+            if (!c || c.deletedAt || Number(c.messageId) !== mesNum) return false;
+            const cChatNorm = normalizeChatId(c.chatId);
+            return activeChatNorm ? cChatNorm === activeChatNorm : !cChatNorm;
+          });
+      if (!stillHasSameFloor) {
+        state.currentChatClipIds.delete(mesNum);
+        syncDiscButtons();
+      }
+    }
+    state.colGroupsCache = null;
+    if (renderOpenPanel) refreshActiveOpenViewsAfterClipChange({ preserveScroll: true });
+    return { removedAll, removedCur, prevMesId: Number.isInteger(mesNum) ? mesNum : null, hadMesMarker };
+  }
+
+  function buildRollSourceFp(plainStr) {
+    const s = String(plainStr || '').replace(/\s+/g, ' ').trim();
+    if (!s) return '';
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return `${s.length}:${(h >>> 0).toString(36)}`;
+  }
+
+  function hasHighParagraphOverlap(parasA, parasB) {
+    if (!Array.isArray(parasA) || !Array.isArray(parasB) || !parasA.length || !parasB.length) return false;
+    const norm = p => String(p || '').replace(/\s+/g, ' ').trim();
+    const aNorm = parasA.map(norm).filter(Boolean);
+    const bNorm = parasB.map(norm).filter(Boolean);
+    if (!aNorm.length || !bNorm.length) return false;
+    if (aNorm.length === bNorm.length && aNorm.every((v, idx) => v === bNorm[idx])) return true;
+    const maxLen = Math.max(aNorm.length, bNorm.length);
+    if (maxLen < 2) return aNorm[0] === bNorm[0];
+    const bSet = new Set(bNorm);
+    let hits = 0;
+    for (const p of aNorm) {
+      if (bSet.has(p)) hits++;
+    }
+    return (hits / maxLen) >= 0.78;
+  }
+
+  function doesClipMatchLiveFloor(clip, livePlain, liveFp, liveParas) {
+    if (!clip) return false;
+    if (!liveFp) return true;
+    if (clip.sourceFp) {
+      if (clip.sourceFp === liveFp) return true;
+      if (hasHighParagraphOverlap(clip.excerptParas, liveParas)) return true;
+      return false;
+    }
+    if (Array.isArray(clip.excerptParas) && clip.excerptParas.length > 0 && liveParas.length > 0) {
+      const savedParasFp = buildRollSourceFp(clip.excerptParas.join('\n'));
+      const liveParasFp = buildRollSourceFp(liveParas.join('\n'));
+      if (savedParasFp && savedParasFp === liveParasFp) return true;
+      if (hasHighParagraphOverlap(clip.excerptParas, liveParas)) return true;
+      return false;
+    }
+    const savedPlain = extractCleanPlainText(
+      (!clip.editedAt && clip.message)
+        ? clip.message
+        : (buildClipContentHtml(clip) || clip.previewText || ''),
+    );
+    if (!savedPlain) return false;
+    const probe = savedPlain.replace(/\s+/g, ' ').trim();
+    const liveNorm = String(livePlain || '').replace(/\s+/g, ' ').trim();
+    if (!propOwned(clip, 'message') && !propOwned(clip, 'messageHtml') && probe.length >= 16) {
+      return liveNorm.includes(probe.slice(0, Math.min(probe.length, 64)));
+    }
+    if (!clip.editedAt) {
+      return buildRollSourceFp(savedPlain) === liveFp;
+    }
+    if (probe.length >= 24 && liveNorm.includes(probe.slice(0, 48))) return true;
+    return buildRollSourceFp(probe) === liveFp;
+  }
+
+  function isCustomOverwriteTitle(targetClip) {
+    const t = String(targetClip?.title || '').trim();
+    if (!t || isGenericDefaultClipTitle(t, targetClip?.messageId)) return false;
+    const oldPlain = extractCleanPlainText(
+      (!targetClip.editedAt && targetClip.message)
+        ? targetClip.message
+        : (buildClipContentHtml(targetClip) || targetClip.previewText || ''),
+    );
+    if (t === suggestDefaultTitle(oldPlain, targetClip.messageId)) return false;
+    if (Array.isArray(targetClip.excerptParas) && targetClip.excerptParas.length) {
+      if (t === suggestDefaultTitle(targetClip.excerptParas.join('\n'), targetClip.messageId)) return false;
+    }
+    return true;
+  }
+
+  function linkLiveSiblingClip(candidate) {
+    if (!candidate?.uid) return candidate;
+    return state.clips.find(c => c && c.uid === candidate.uid)
+      || state.allClipsCache.find(c => c && c.uid === candidate.uid)
+      || candidate;
+  }
+
+  function buildEditorRollBarHtml(rollCtx) {
+    if (!rollCtx || !Array.isArray(rollCtx.siblings) || !rollCtx.siblings.length) return '';
+    const count = rollCtx.siblings.length;
+    if (!rollCtx.hasLiveNew && count < 2) return '';
+    const lbl = rollCtx.hasLiveNew
+      ? (count === 1 ? '检测到新内容' : `新内容 · 已存 ${count} 篇`)
+      : `本楼已存 ${count} 篇`;
+    const pills = [];
+    if (rollCtx.hasLiveNew) {
+      const ovIdx = Math.max(0, Math.min(count - 1, Number(rollCtx.overwriteIdx) || 0));
+      const ovLabel = count === 1 ? '覆盖旧篇' : `覆盖篇 ${ovIdx + 1}`;
+      pills.push(
+        `<button type="button" class="jzj-ed-roll-pill ${rollCtx.activeAction === 'create_new' ? 'is-on' : ''}" data-ed-roll-act="create_new">新存一篇</button>`,
+        `<button type="button" class="jzj-ed-roll-pill ${rollCtx.activeAction === 'overwrite' ? 'is-on' : ''}" data-ed-roll-act="overwrite">${encodeHtml(ovLabel)}</button>`,
+      );
+    }
+    if (count === 1) {
+      pills.push(
+        `<button type="button" class="jzj-ed-roll-pill ${rollCtx.activeAction === 'view' ? 'is-on' : ''}" data-ed-roll-act="view" data-ed-roll-idx="0">查看旧篇</button>`,
+      );
+    } else {
+      for (let i = 0; i < count; i++) {
+        const isOn = rollCtx.activeAction === 'view' && rollCtx.activeIdx === i;
+        pills.push(
+          `<button type="button" class="jzj-ed-roll-pill ${isOn ? 'is-on' : ''}" data-ed-roll-act="view" data-ed-roll-idx="${i}">篇 ${i + 1}</button>`,
+        );
+      }
+    }
+    return `
+      <div class="jzj-ed-roll-bar" data-ed-roll-bar>
+        <span class="jzj-ed-roll-lbl">${encodeHtml(lbl)}</span>
+        <div class="jzj-ed-roll-pills" data-ed-roll-pills>${pills.join('')}</div>
+      </div>
+    `;
+  }
+
   function closeEditorModal() {
     state.editorOpenSeq++;
     unbindViewportSync('editor');
-    doc.getElementById(ID.editor)?.remove();
+    const existingEl = doc.getElementById(ID.editor);
+    if (existingEl) {
+      if (existingEl.__jzjOnWrapClick) {
+        existingEl.removeEventListener('click', existingEl.__jzjOnWrapClick);
+        existingEl.__jzjOnWrapClick = null;
+      }
+      existingEl.remove();
+    }
+    syncBackdropBlurPause();
   }
 
-  async function openClipEditor({ mode = 'create', clip = null, messageId = null } = {}) {
+  async function openClipEditor({ mode = 'create', clip = null, messageId = null, rollCtx = null, reuseWrap = null } = {}) {
     if (!isBootActive()) return;
-    closeEditorModal();
+    let prevRollScrollLeft = 0;
+    if (reuseWrap && reuseWrap.isConnected) {
+      prevRollScrollLeft = reuseWrap.querySelector('[data-ed-roll-pills]')?.scrollLeft || 0;
+      if (reuseWrap.__jzjOnWrapClick) {
+        reuseWrap.removeEventListener('click', reuseWrap.__jzjOnWrapClick);
+        reuseWrap.__jzjOnWrapClick = null;
+      }
+      reuseWrap.classList.remove('is-body-step');
+    } else {
+      reuseWrap = null;
+      closeEditorModal();
+    }
     const openSeq = ++state.editorOpenSeq;
+    const isLiveCaptureMode = mode === 'create' || mode === 'overwrite';
 
     let draft = clip;
+    let overwriteTarget = mode === 'overwrite' ? clip : null;
     let cleanPlain = '';
+    let liveFp = rollCtx?.liveFp || '';
     let cardKey = '';
     let existingRec = null;
     let rawMsgObj = null;
     let floorFoundImgs = [];
 
-    if (mode === 'create') {
+    if (isLiveCaptureMode) {
       const ctx = getStContext();
       const chatId = readActiveChatId() || 'unknown';
-      const candidates = await getClipsByChatAndMesDB(chatId, messageId);
-      const active = candidates.find(item => item && !item.deletedAt);
-      if (active) {
-        return openClipEditor({ mode: 'edit', clip: active });
-      }
-      existingRec = candidates
-        .filter(Boolean)
-        .sort((a, b) => (b?.updatedAt || b?.createdAt || 0) - (a?.updatedAt || a?.createdAt || 0))[0] ?? null;
-      if (existingRec) {
-        try { await hydrateClipBody(existingRec); } catch (err) { logger.warn?.('[JianZouJi] hydrate existingRec warning:', err); }
+
+      if (mode === 'create' && !rollCtx) {
+        const candidates = await getClipsByChatAndMesDB(chatId, messageId);
+        if (openSeq !== state.editorOpenSeq || !isBootActive()) return;
+        const activeSiblings = candidates
+          .filter(item => item && !item.deletedAt)
+          .map(linkLiveSiblingClip)
+          .sort((a, b) => ((a.createdAt || 0) - (b.createdAt || 0)) || String(a.uid || '').localeCompare(String(b.uid || '')));
+
+        rawMsgObj = readFastSingleMessage(messageId);
+        if (!rawMsgObj) {
+          if (activeSiblings.length) {
+            return openClipEditor({ mode: 'edit', clip: activeSiblings[activeSiblings.length - 1], reuseWrap });
+          }
+          notifier?.warning?.('无法获取该楼层消息内容');
+          return;
+        }
+
+        const probeDomHtml = getRenderedMessageHtml(messageId) || '';
+        const probePlain = extractCleanPlainText(rawMsgObj.message || probeDomHtml || '');
+        const probeParas = extractCleanParagraphList(rawMsgObj.message || '', probeDomHtml);
+        liveFp = buildRollSourceFp(probePlain || String(rawMsgObj.message || '').trim());
+
+        if (activeSiblings.length > 0) {
+          await Promise.all(
+            activeSiblings.map(c => hydrateClipBody(c).catch(err => logger.warn?.('[JianZouJi] hydrate sibling warning:', err))),
+          );
+          if (openSeq !== state.editorOpenSeq || !isBootActive()) return;
+          const matchedIdx = activeSiblings.findIndex(c => doesClipMatchLiveFloor(c, probePlain, liveFp, probeParas));
+          if (matchedIdx >= 0) {
+            if (activeSiblings.length === 1) {
+              return openClipEditor({ mode: 'edit', clip: activeSiblings[0], reuseWrap });
+            }
+            const multiSavedCtx = {
+              messageId,
+              siblings: activeSiblings,
+              hasLiveNew: false,
+              activeAction: 'view',
+              activeIdx: matchedIdx,
+              overwriteIdx: matchedIdx,
+              liveFp,
+            };
+            return openClipEditor({
+              mode: 'edit',
+              clip: activeSiblings[matchedIdx],
+              messageId,
+              rollCtx: multiSavedCtx,
+              reuseWrap,
+            });
+          }
+          rollCtx = {
+            messageId,
+            siblings: activeSiblings,
+            hasLiveNew: true,
+            activeAction: 'create_new',
+            activeIdx: -1,
+            overwriteIdx: activeSiblings.length - 1,
+            liveFp,
+          };
+        } else {
+          const candTomb = candidates
+            .filter(item => item && item.deletedAt != null)
+            .sort((a, b) => (b?.updatedAt || b?.createdAt || 0) - (a?.updatedAt || a?.createdAt || 0))[0] ?? null;
+          if (candTomb) {
+            try { await hydrateClipBody(candTomb); } catch (err) { logger.warn?.('[JianZouJi] hydrate existingRec warning:', err); }
+            if (openSeq !== state.editorOpenSeq || !isBootActive()) return;
+            if (doesClipMatchLiveFloor(candTomb, probePlain, liveFp, probeParas)) {
+              existingRec = candTomb;
+            }
+          }
+        }
+      } else {
+        rawMsgObj = readFastSingleMessage(messageId);
+        if (!rawMsgObj) {
+          if (reuseWrap) closeEditorModal();
+          notifier?.warning?.('无法获取该楼层消息内容');
+          return;
+        }
+        if (mode === 'overwrite') {
+          if (!overwriteTarget) return;
+          try { await hydrateClipBody(overwriteTarget); } catch (err) { logger.warn?.('[JianZouJi] hydrate overwriteTarget warning:', err); }
+        }
       }
 
-      rawMsgObj = state.tavernBridge?.getChatMessages?.(`${messageId}`, { include_swipes: false })?.[0] || null;
-      if (!rawMsgObj) {
-        notifier?.warning?.('无法获取该楼层消息内容');
-        return;
-      }
       const ch = !ctx?.groupId ? ctx?.characters?.[ctx?.characterId] : null;
       const groupObj = ctx?.groupId && Array.isArray(ctx?.groups) ? ctx.groups.find(g => g?.id === ctx.groupId) : null;
       const avatar = ch?.avatar || 'unknown';
       const charName = String(ch?.name || groupObj?.name || ctx?.name2 || rawMsgObj.name || '未知').trim() || '未知';
       const userName = String(ctx?.name1 || '').trim();
       cardKey = resolveCardKey(avatar, charName);
-      cleanPlain = extractCleanPlainText(rawMsgObj.message || getRenderedMessageHtml(messageId) || '');
+      const liveDomHtmlNow = getRenderedMessageHtml(messageId) || '';
+      cleanPlain = extractCleanPlainText(rawMsgObj.message || liveDomHtmlNow || '');
+      if (!liveFp) liveFp = buildRollSourceFp(cleanPlain || String(rawMsgObj.message || '').trim());
       floorFoundImgs = scanFloorImages(messageId);
-      draft = {
-        ...(existingRec || {}),
-        messageId,
-        chatId,
-        characterId: ctx?.characterId ?? 'unknown',
-        characterAvatar: avatar,
-        charName,
-        userName: userName || existingRec?.userName || '',
-        chatName: ctx?.chatMetadata?.name || ctx?.name2 || '未知对话',
-        role: resolveTrueMessageRole(rawMsgObj, ctx),
-        title: existingRec?.title || '',
-        note: existingRec?.note || '',
-        castTags: normalizeTagArray(existingRec?.castTags),
-        tags: normalizeTagArray(existingRec?.tags),
-      };
+
+      if (mode === 'overwrite' && overwriteTarget) {
+        draft = {
+          messageId,
+          chatId,
+          characterId: ctx?.characterId ?? overwriteTarget.characterId ?? 'unknown',
+          characterAvatar: avatar,
+          charName,
+          userName: userName || overwriteTarget.userName || '',
+          chatName: ctx?.chatMetadata?.name || ctx?.name2 || overwriteTarget.chatName || '未知对话',
+          role: resolveTrueMessageRole(rawMsgObj, ctx),
+          title: isCustomOverwriteTitle(overwriteTarget) ? overwriteTarget.title : '',
+          note: overwriteTarget.note || '',
+          castTags: normalizeTagArray(overwriteTarget.castTags),
+          tags: normalizeTagArray(overwriteTarget.tags),
+        };
+      } else {
+        draft = {
+          ...(existingRec || {}),
+          messageId,
+          chatId,
+          characterId: ctx?.characterId ?? 'unknown',
+          characterAvatar: avatar,
+          charName,
+          userName: userName || existingRec?.userName || '',
+          chatName: ctx?.chatMetadata?.name || ctx?.name2 || '未知对话',
+          role: resolveTrueMessageRole(rawMsgObj, ctx),
+          title: existingRec?.title || '',
+          note: existingRec?.note || '',
+          castTags: normalizeTagArray(existingRec?.castTags),
+          tags: normalizeTagArray(existingRec?.tags),
+        };
+      }
     } else {
       if (!draft) return;
       try { await hydrateClipBody(draft); } catch (err) { logger.warn?.('[JianZouJi] hydrate draft warning:', err); }
@@ -8210,11 +8893,11 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     selectedTags.forEach(t => { if (!tagRoster.includes(t)) tagRoster.push(t); });
 
     let curDefaultTitle = suggestDefaultTitle(cleanPlain, draft.messageId);
-    const createDomHtml = mode === 'create' ? (getRenderedMessageHtml(draft.messageId) || '') : '';
+    const createDomHtml = isLiveCaptureMode ? (getRenderedMessageHtml(draft.messageId) || '') : '';
     const baseRichHtml = mode === 'edit'
       ? stripFrontendToggleNoise(buildClipContentHtml(draft) || getRenderedMessageHtml(draft.messageId) || '')
       : stripFrontendToggleNoise(createDomHtml || stripBeautifyHtml(createDomHtml, rawMsgObj?.message || ''));
-    const rawCurrentParas = mode === 'create'
+    const rawCurrentParas = isLiveCaptureMode
       ? extractCleanParagraphList(rawMsgObj?.message || '', createDomHtml)
       : extractCleanParagraphList((!draft.editedAt && draft.message) ? draft.message : '', baseRichHtml || draft.message || '');
     const excerptSeed = mode === 'edit'
@@ -8255,16 +8938,28 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       return `正文内容 · 已编辑（约 ${chars} 字）`;
     };
 
-    const wrap = doc.createElement('div');
+    const dlgTitleText = (() => {
+      if (mode === 'overwrite') return `覆盖片段 #${draft.messageId}`;
+      if (mode === 'create') return rollCtx?.hasLiveNew ? `新存片段 #${draft.messageId}` : `收录片段 #${draft.messageId}`;
+      if (rollCtx && Array.isArray(rollCtx.siblings) && rollCtx.siblings.length >= 2 && rollCtx.activeIdx >= 0) {
+        return `编辑片段 #${draft.messageId} · 篇 ${rollCtx.activeIdx + 1}`;
+      }
+      if (rollCtx?.hasLiveNew) return `编辑旧篇 #${draft.messageId}`;
+      return `编辑片段 #${draft.messageId}`;
+    })();
+
+    const rollBarHtml = buildEditorRollBarHtml(rollCtx);
+    const wrap = reuseWrap || doc.createElement('div');
     wrap.id = ID.editor;
     wrap.innerHTML = `
       <div class="jzj-dlg" role="dialog" aria-modal="true" data-ed-meta-card>
         <div class="jzj-dlg-head">
-          <span class="jzj-dlg-title">${mode === 'edit' ? `编辑片段 #${draft.messageId}` : `收录片段 #${draft.messageId}`}</span>
+          <span class="jzj-dlg-title">${encodeHtml(dlgTitleText)}</span>
           <button type="button" class="jzj-dlg-close" data-ed-close>${SVG.close}</button>
         </div>
 
         <div class="jzj-dlg-body">
+          ${rollBarHtml}
           <div class="jzj-field">
             <div class="jzj-field-lbl"><span>标题</span><span class="jzj-hint">留空自动截取首句</span></div>
             <input type="text" class="jzj-f-input" data-ed-title value="${encodeHtml(draft.title || '')}" placeholder="${encodeHtml(curDefaultTitle)}" />
@@ -8275,7 +8970,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
             <textarea class="jzj-f-area jzj-f-area--note" rows="1" data-ed-note placeholder="写下随记，支持检索…">${encodeHtml(draft.note || '')}</textarea>
           </div>
 
-          ${mode === 'create' && floorFoundImgs.length ? `
+          ${isLiveCaptureMode && floorFoundImgs.length ? `
             <div class="jzj-field">
               <div class="jzj-field-lbl">
                 <span>本楼插图（检测到 ${floorFoundImgs.length} 张）</span>
@@ -8307,7 +9002,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
           <div class="jzj-field">
             <div class="jzj-field-lbl">
               <span>标签<span class="jzj-lbl-cnt" data-ed-tag-cnt></span></span>
-              <span class="jzj-hint">点右侧 × 可永久移除</span>
+              <span class="jzj-hint">点右侧 ${SVG.hintClose} 可永久移除</span>
             </div>
             <div class="jzj-chip-box jzj-chip-box--ed ${tagRoster.length === 0 ? 'is-empty' : ''}" data-ed-tags></div>
             <div class="jzj-add-row ${tagRoster.length === 0 ? '' : 'is-collapsed'}" data-ed-tag-row>
@@ -8336,7 +9031,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       <div class="jzj-rd-card" role="dialog" aria-modal="true" data-ed-body-card>
         <div class="jzj-banner-layer" data-suppressed="0"></div>
         <div class="jzj-rd-head">
-          <span class="jzj-rd-pos">${mode === 'create' ? `节选 #${draft.messageId}` : `正文 #${draft.messageId}`}</span>
+          <span class="jzj-rd-pos">${isLiveCaptureMode ? `节选 #${draft.messageId}` : `正文 #${draft.messageId}`}</span>
           <div class="jzj-rd-tools" data-ed-bws-head></div>
         </div>
         <div class="jzj-rd-drawers" data-ed-bws-dock></div>
@@ -8348,9 +9043,15 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       </div>
     `;
 
-    doc.body.appendChild(wrap);
-    applySkinTokens();
-    bindViewportSync(wrap, 'editor');
+    if (!reuseWrap) {
+      primeModalSkinBeforeMount(wrap);
+      doc.body.appendChild(wrap);
+      syncBackdropBlurPause();
+      bindViewportSync(wrap, 'editor');
+    } else if (prevRollScrollLeft > 0) {
+      const pillsStrip = wrap.querySelector('[data-ed-roll-pills]');
+      if (pillsStrip) pillsStrip.scrollLeft = prevRollScrollLeft;
+    }
 
     const titleInp = wrap.querySelector('[data-ed-title]');
     const noteInp = wrap.querySelector('[data-ed-note]');
@@ -8407,7 +9108,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         initialParas: seedParas,
         initialPickedSet: seedPicked,
         initialHtml: seedHtml,
-        refDomHtml: mode === 'create' ? (createDomHtml || rawMsgObj?.message || '') : baseRichHtml,
+        refDomHtml: isLiveCaptureMode ? (createDomHtml || rawMsgObj?.message || '') : baseRichHtml,
         getPreservedImgsHtml: getCurFloorImgsHtml,
         initialTab: startTab,
         protectManualTextOnFirstPick: Boolean(isTextModeSaved && (committedBody?.modified || draft.editedAt)),
@@ -8560,7 +9261,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     let delArmed = false;
     let savingEditor = false;
 
-    wrap.addEventListener('click', async e => {
+    const onWrapClick = async e => {
       e.stopPropagation();
       if (wrap.classList.contains('is-body-step')) {
         if (e.target === wrap || e.target.closest('[data-ed-body-cancel]')) {
@@ -8576,6 +9277,49 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       }
 
       if (e.target === wrap || e.target.closest('[data-ed-close]')) { closeEditorModal(); return; }
+
+      const rollPill = e.target.closest('[data-ed-roll-act]');
+      if (rollPill && rollCtx) {
+        if (savingEditor) return;
+        const act = rollPill.getAttribute('data-ed-roll-act');
+        if (act === 'create_new' && rollCtx.hasLiveNew) {
+          if (rollCtx.activeAction === 'create_new') return;
+          void openClipEditor({
+            mode: 'create',
+            messageId: rollCtx.messageId,
+            rollCtx: { ...rollCtx, activeAction: 'create_new', activeIdx: -1 },
+            reuseWrap: wrap,
+          });
+          return;
+        }
+        if (act === 'overwrite' && rollCtx.hasLiveNew) {
+          if (rollCtx.activeAction === 'overwrite') return;
+          const ovIdx = Math.max(0, Math.min(rollCtx.siblings.length - 1, Number(rollCtx.overwriteIdx) || 0));
+          const targetClip = rollCtx.siblings[ovIdx];
+          if (!targetClip) return;
+          void openClipEditor({
+            mode: 'overwrite',
+            clip: targetClip,
+            messageId: rollCtx.messageId,
+            rollCtx: { ...rollCtx, activeAction: 'overwrite', activeIdx: -1, overwriteIdx: ovIdx },
+            reuseWrap: wrap,
+          });
+          return;
+        }
+        if (act === 'view') {
+          const idx = Number(rollPill.getAttribute('data-ed-roll-idx'));
+          if (!Number.isInteger(idx) || idx < 0 || idx >= rollCtx.siblings.length) return;
+          if (rollCtx.activeAction === 'view' && rollCtx.activeIdx === idx) return;
+          void openClipEditor({
+            mode: 'edit',
+            clip: rollCtx.siblings[idx],
+            messageId: rollCtx.messageId,
+            rollCtx: { ...rollCtx, activeAction: 'view', activeIdx: idx, overwriteIdx: idx },
+            reuseWrap: wrap,
+          });
+          return;
+        }
+      }
 
       if (e.target.closest('[data-ed-fold-cast]')) {
         castExpanded = !castExpanded;
@@ -8705,6 +9449,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
             const nextClip = {
               ...(existingRec ? { ...existingRec } : {}),
               uid: existingRec?.uid || createInterludeId(),
+              sourceFp: liveFp,
               messageId: draft.messageId,
               chatId: draft.chatId,
               characterId: draft.characterId,
@@ -8732,13 +9477,79 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
               updatedAt: now,
               deletedAt: null,
             };
-            await putClipDB(nextClip);
-            await reloadClips();
-            if (state.activeTab === 'search') renderSearchResults(state.searchHits, ui?.input?.value?.trim() || '', { preserveScroll: true });
+            const hadMarkerBefore = state.currentChatClipIds.has(Number(nextClip.messageId));
+            upsertClipInMemoryState(nextClip);
             if (state.readerOpen && state.readerContext === 'search') syncSearchInspectDiscState();
             closeEditorModal();
-            notifier?.success?.('已收录片段');
+            try {
+              await putClipDB(nextClip);
+              notifier?.success?.(rollCtx?.hasLiveNew ? '已新存本楼片段' : '已收录片段');
+            } catch (dbErr) {
+              removeClipFromMemoryState(nextClip.uid, { fallbackClip: nextClip });
+              if (hadMarkerBefore) { state.currentChatClipIds.add(Number(nextClip.messageId)); syncDiscButtons(); }
+              if (state.readerOpen && state.readerContext === 'search') syncSearchInspectDiscState();
+              throw dbErr;
+            }
+          } else if (mode === 'overwrite' && overwriteTarget) {
+            const images = pickedImgs.size ? await captureFloorImagesData(draft.messageId, Array.from(pickedImgs)) : [];
+            const renderedHtml = getRenderedMessageHtml(draft.messageId);
+            const prevPhoto = getClipCustomPhoto(overwriteTarget);
+            const useModified = Boolean(committedBody?.modified && !committedBody?.isFullRestored);
+            const finalImgsHtml = buildFloorImagesHtml(images);
+            const modifiedHtml = useModified
+              ? `${stripImgContainerFromHtml(committedBody.html)}${finalImgsHtml}`
+              : '';
+            const finalPlain = useModified ? committedBody.plainText : cleanPlain;
+            const prevTargetSnap = cloneClipPlainSnapshot(overwriteTarget);
+            const nextOverwritten = {
+              ...overwriteTarget,
+              uid: overwriteTarget.uid,
+              sourceFp: liveFp,
+              messageId: draft.messageId,
+              chatId: draft.chatId,
+              characterId: draft.characterId,
+              characterAvatar: draft.characterAvatar,
+              charName: draft.charName,
+              userName: draft.userName || overwriteTarget.userName || '',
+              chatName: draft.chatName,
+              role: draft.role,
+              title: finalTitle,
+              note: finalNote,
+              castTags: finalCasts,
+              tags: finalTags,
+              message: useModified ? committedBody.rawText : rawMsgObj.message,
+              messageHtml: useModified ? modifiedHtml : (renderedHtml || rawMsgObj.message),
+              previewText: finalPlain.slice(0, PREVIEW_MAX_LEN),
+              editedAt: useModified ? now : null,
+              excerptParas: committedBody?.excerptParas?.length ? committedBody.excerptParas : initParaList,
+              excerptState: committedBody?.excerptState || { mode: 'excerpt', picked: initParaList.map((_, i) => i) },
+              images,
+              customImage: prevPhoto,
+              photoLayout: resolvePhotoLayout(Boolean(prevPhoto), overwriteTarget.photoLayout),
+              photoPosY: clampPosY(overwriteTarget.photoPosY, 25),
+              photoOpacity: clampPhotoOpacity(overwriteTarget.photoOpacity, 88),
+              createdAt: overwriteTarget.createdAt || now,
+              updatedAt: now,
+              deletedAt: null,
+            };
+            restoreClipFromSnapshot(overwriteTarget, nextOverwritten);
+            upsertClipInMemoryState(overwriteTarget);
+            closeEditorModal();
+            if (state.readerOpen) {
+              if (state.readerContext === 'search') syncSearchInspectDiscState();
+              else void openReaderModal(overwriteTarget, state.readingList);
+            }
+            try {
+              await putClipDB(overwriteTarget);
+              notifier?.success?.('已覆盖更新片段');
+            } catch (dbErr) {
+              restoreClipFromSnapshot(overwriteTarget, prevTargetSnap);
+              upsertClipInMemoryState(overwriteTarget);
+              if (state.readerOpen && state.readerContext !== 'search') void openReaderModal(overwriteTarget, state.readingList);
+              throw dbErr;
+            }
           } else {
+            const prevDraftSnap = cloneClipPlainSnapshot(draft);
             const stagedDraft = {
               ...draft,
               title: finalTitle,
@@ -8761,16 +9572,22 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
               stagedDraft.excerptParas = initParaList;
               if (seedExcerptState) stagedDraft.excerptState = seedExcerptState;
             }
-            await putClipDB(stagedDraft);
             Object.assign(draft, stagedDraft);
-            await reloadClips();
-            if (state.activeTab === 'search') renderSearchResults(state.searchHits, ui?.input?.value?.trim() || '', { preserveScroll: true });
+            upsertClipInMemoryState(draft);
             closeEditorModal();
             if (state.readerOpen) {
               if (state.readerContext === 'search') syncSearchInspectDiscState();
               else void openReaderModal(draft, state.readingList);
             }
-            notifier?.success?.('片段已更新');
+            try {
+              await putClipDB(stagedDraft);
+              notifier?.success?.('片段已更新');
+            } catch (dbErr) {
+              restoreClipFromSnapshot(draft, prevDraftSnap);
+              upsertClipInMemoryState(draft);
+              if (state.readerOpen && state.readerContext !== 'search') void openReaderModal(draft, state.readingList);
+              throw dbErr;
+            }
           }
         } catch (err) {
           logger.error('[JianZouJi] save clip editor failed:', err);
@@ -8779,7 +9596,9 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
           savingEditor = false;
         }
       }
-    });
+    };
+    wrap.__jzjOnWrapClick = onWrapClick;
+    wrap.addEventListener('click', onWrapClick);
   }
 
   // =========================================================================
@@ -8794,7 +9613,8 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     return Number.isSafeInteger(id) ? id : NaN;
   }
 
-  function syncDiscFallbackFontSize(container) {
+  function syncDiscFallbackFontSize(container, { force = false } = {}) {
+    if (!force && state.discFsChecked) return;
     const rootEl = doc.documentElement;
     if (!rootEl || typeof hostWin.getComputedStyle !== 'function') return;
     const sample = (container || locateChatRoot())?.querySelector?.(`div.mes[mesid] .${CLS.mesBtn}`);
@@ -8804,7 +9624,8 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         rootEl.style.removeProperty('--jzj-disc-fs');
       }
       const fs = parseFloat(hostWin.getComputedStyle(sample)?.fontSize);
-      if (Number.isFinite(fs) && fs < 6) {
+      if (!Number.isFinite(fs)) return;
+      if (fs < 6) {
         const sib = Array.from(sample.parentElement?.children || []).find(
           el => el !== sample && el.classList?.contains('mes_button'),
         );
@@ -8812,6 +9633,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         const resolved = Number.isFinite(bFs) && bFs >= 8 ? Math.round(bFs * 0.96 * 10) / 10 : 14;
         rootEl.style.setProperty('--jzj-disc-fs', `${resolved}px`);
       }
+      state.discFsChecked = true;
     } catch { /* ignore */ }
   }
 
@@ -8948,8 +9770,18 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       runSafeAction(() => showInterludePanel(false), 'longPressOpenPanel');
     };
 
+    let pressTrackingBound = false;
+    const touchStartOpts = { capture: true, passive: true };
+    const touchMoveOpts = { capture: true, passive: true };
+    const touchEndOpts = { capture: true, passive: false };
+    const touchCancelOpts = { capture: true, passive: true };
+
+    let attachPressTracking = null;
+    let detachPressTrackingIfIdle = null;
+
     const beginLp = (btn, cx, cy, pid = null) => {
       clearTouchUpFallback();
+      attachPressTracking?.();
       if (pressing && activeBtn === btn) return;
       cancelLp();
       activeBtn = btn;
@@ -8973,6 +9805,10 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       if (Math.hypot(cx - startX, cy - startY) > LP_MOVE_SLOP) {
         touchMovedOut = true;
         if (pressing) cancelLp();
+        if (!state.lpFingerDown && !lpFired) {
+          touchDownTs = 0;
+          detachPressTrackingIfIdle?.();
+        }
       }
     };
 
@@ -8991,15 +9827,17 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         }
       }
       if (pressing || activeBtn) cancelLp();
+      detachPressTrackingIfIdle?.();
     };
 
     const onTouchStart = ev => {
       resetPostLpGuardsIfFreshDown(true);
       const btn = findDiscBtn(ev);
       if (!btn) {
-        if (pressing) {
+        if (pressing || pressTrackingBound) {
           touchDownTs = 0;
           cancelLp();
+          detachPressTrackingIfIdle?.();
         }
         return;
       }
@@ -9059,13 +9897,17 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         state.lpGhostClickUntil = now + 380;
       }
       if (pressing || activeBtn) cancelLp();
+      detachPressTrackingIfIdle?.();
     };
 
     const onPointerDown = ev => {
       resetPostLpGuardsIfFreshDown(ev.pointerType === 'touch');
       const btn = findDiscBtn(ev);
       if (!btn) {
-        if (pressing && ev.pointerType !== 'touch') cancelLp();
+        if ((pressing || pressTrackingBound) && ev.pointerType !== 'touch') {
+          cancelLp();
+          detachPressTrackingIfIdle?.();
+        }
         return;
       }
       if (ev.isPrimary === false) { cancelLp(); return; }
@@ -9115,6 +9957,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         state.lpGhostClickUntil = now + 380;
       }
       if (pressing || activeBtn) cancelLp();
+      detachPressTrackingIfIdle?.();
     };
 
     const onMouseUp = () => {
@@ -9124,6 +9967,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         state.lpReleaseTs = now;
         state.lpGhostClickUntil = now + 380;
       }
+      detachPressTrackingIfIdle?.();
     };
 
     const onContextMenu = ev => {
@@ -9162,34 +10006,46 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       }
     };
 
-    const touchStartOpts = { capture: true, passive: true };
-    const touchMoveOpts = { capture: true, passive: true };
-    const touchEndOpts = { capture: true, passive: false };
-    const touchCancelOpts = { capture: true, passive: true };
-
-    doc.addEventListener('touchstart', onTouchStart, touchStartOpts);
-    doc.addEventListener('touchmove', onTouchMove, touchMoveOpts);
-    doc.addEventListener('touchend', onTouchEnd, touchEndOpts);
-    doc.addEventListener('touchcancel', onTouchCancel, touchCancelOpts);
-    doc.addEventListener('pointerdown', onPointerDown, true);
-    doc.addEventListener('pointermove', onPointerMove, true);
-    doc.addEventListener('pointerup', onPointerUp, true);
-    doc.addEventListener('pointercancel', onPointerCancel, true);
-    doc.addEventListener('mouseup', onMouseUp, true);
-    doc.addEventListener('contextmenu', onContextMenu, true);
-    doc.addEventListener('click', onClick, true);
-
-    state.discGestureCleanup = () => {
-      cancelLp();
-      doc.removeEventListener('touchstart', onTouchStart, touchStartOpts);
+    const forceDetachPressTracking = () => {
+      if (!pressTrackingBound) return;
+      pressTrackingBound = false;
       doc.removeEventListener('touchmove', onTouchMove, touchMoveOpts);
       doc.removeEventListener('touchend', onTouchEnd, touchEndOpts);
       doc.removeEventListener('touchcancel', onTouchCancel, touchCancelOpts);
-      doc.removeEventListener('pointerdown', onPointerDown, true);
       doc.removeEventListener('pointermove', onPointerMove, true);
       doc.removeEventListener('pointerup', onPointerUp, true);
       doc.removeEventListener('pointercancel', onPointerCancel, true);
       doc.removeEventListener('mouseup', onMouseUp, true);
+    };
+    attachPressTracking = () => {
+      if (pressTrackingBound) return;
+      pressTrackingBound = true;
+      doc.addEventListener('touchmove', onTouchMove, touchMoveOpts);
+      doc.addEventListener('touchend', onTouchEnd, touchEndOpts);
+      doc.addEventListener('touchcancel', onTouchCancel, touchCancelOpts);
+      doc.addEventListener('pointermove', onPointerMove, true);
+      doc.addEventListener('pointerup', onPointerUp, true);
+      doc.addEventListener('pointercancel', onPointerCancel, true);
+      doc.addEventListener('mouseup', onMouseUp, true);
+    };
+    detachPressTrackingIfIdle = () => {
+      if (!pressing && !state.lpFingerDown && !touchUpFallbackTimer && touchDownTs === 0) {
+        forceDetachPressTracking();
+      }
+    };
+
+    // 平时仅保留 4 个零频按下/点击入口，滑屏与流式输出时 touchmove/pointermove 回调数为绝对的 0
+    doc.addEventListener('touchstart', onTouchStart, touchStartOpts);
+    doc.addEventListener('pointerdown', onPointerDown, true);
+    doc.addEventListener('contextmenu', onContextMenu, true);
+    doc.addEventListener('click', onClick, true);
+
+    state.discGestureCleanup = () => {
+      touchDownTs = 0;
+      cancelLp();
+      forceDetachPressTracking();
+      doc.removeEventListener('touchstart', onTouchStart, touchStartOpts);
+      doc.removeEventListener('pointerdown', onPointerDown, true);
       doc.removeEventListener('contextmenu', onContextMenu, true);
       doc.removeEventListener('click', onClick, true);
     };
@@ -9206,35 +10062,51 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     container.querySelectorAll('div.mes[mesid]').forEach(m => ensureMesDiscButton(m));
     syncDiscFallbackFontSize(container);
     if (state.chatObserver) { state.chatObserver.disconnect(); state.chatObserver = null; }
+    if (state.chatObserverRaf) { hostCaf(state.chatObserverRaf); state.chatObserverRaf = 0; }
+    const pendingMesQueue = new Set();
+    const flushPendingMes = () => {
+      state.chatObserverRaf = 0;
+      if (!isBootActive()) { pendingMesQueue.clear(); return; }
+      let addedAny = false;
+      pendingMesQueue.forEach(m => {
+        if (m?.isConnected && ensureMesDiscButton(m)) addedAny = true;
+      });
+      pendingMesQueue.clear();
+      if (addedAny) syncDiscFallbackFontSize(container);
+    };
+    const queueMesMount = mesEl => {
+      if (!mesEl || mesEl.nodeType !== 1) return;
+      pendingMesQueue.add(mesEl);
+      if (!state.chatObserverRaf) {
+        state.chatObserverRaf = hostRaf(flushPendingMes);
+      }
+    };
     const MO = hostWin.MutationObserver ?? MutationObserver;
     state.chatObserver = new MO(records => {
-      let addedAny = false;
       for (const rec of records) {
+        if (!rec.addedNodes || !rec.addedNodes.length) continue;
         const tgt = rec.target && rec.target.nodeType === 1 ? rec.target : null;
-        if (tgt?.closest?.('.mes_text, .mes_reasoning')) continue;
+        if (tgt) {
+          if (tgt.classList?.contains('mes_text') || tgt.classList?.contains('mes_reasoning') || tgt.classList?.contains(CLS.mesBtn)) continue;
+          if (tgt.closest?.('.mes_text, .mes_reasoning')) continue;
+          // 若突变发生在某个已挂载黑胶按钮的楼层内部（如外部流式计时器/Token 跳秒/状态栏局部刷新），O(1) 直接跳过，零子树扫描
+          const hostMes = tgt.classList?.contains('mes') && tgt.hasAttribute('mesid') ? tgt : tgt.closest?.('div.mes[mesid]');
+          if (hostMes) {
+            if (!hostMes.querySelector(`.${CLS.mesBtn}`)) queueMesMount(hostMes);
+            continue;
+          }
+        }
         for (const node of rec.addedNodes) {
           if (!node || node.nodeType !== 1) continue;
-          if (typeof node.matches === 'function') {
-            if (node.matches('div.mes[mesid]')) {
-              if (ensureMesDiscButton(node)) addedAny = true;
-              continue;
-            }
-            if (node.matches('.extraMesButtons, .mes_buttons, .ch_name')) {
-              const parentMes = node.closest('div.mes[mesid]');
-              if (parentMes && ensureMesDiscButton(parentMes)) addedAny = true;
-              continue;
-            }
+          if (node.classList?.contains('mes') && node.hasAttribute('mesid')) {
+            queueMesMount(node);
+            continue;
           }
-          node.querySelectorAll?.('div.mes[mesid]').forEach(m => {
-            if (ensureMesDiscButton(m)) addedAny = true;
-          });
-          if (node.querySelector?.('.extraMesButtons')) {
-            const parentMes = node.closest?.('div.mes[mesid]');
-            if (parentMes && ensureMesDiscButton(parentMes)) addedAny = true;
+          if (node.childElementCount > 0) {
+            node.querySelectorAll?.('div.mes[mesid]').forEach(m => queueMesMount(m));
           }
         }
       }
-      if (addedAny) syncDiscFallbackFontSize(container);
     });
     state.chatObserver.observe(container, { childList: true, subtree: true });
   }
@@ -9246,8 +10118,9 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     if (!uid || state.removingClipUids.has(uid)) return;
     state.removingClipUids.add(uid);
     try {
-    const clip = state.clips.find(c => c.uid === uid) || state.allClipsCache.find(c => c.uid === uid) || await getClipByUidDB(uid);
-    if (clip) {
+      const clip = state.clips.find(c => c.uid === uid) || state.allClipsCache.find(c => c.uid === uid) || await getClipByUidDB(uid);
+      if (!clip) return;
+      const prevSnap = cloneClipPlainSnapshot(clip);
       const tomb = { ...clip };
       tomb.deletedAt = Date.now();
       tomb.updatedAt = tomb.deletedAt;
@@ -9257,15 +10130,25 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       BODY_FIELDS.forEach(k => { if (propOwned(tomb, k)) delete tomb[k]; });
       delete tomb.customImages;
       delete tomb.__hydrated;
-      await putClipDB(tomb);
-      Object.keys(clip).forEach(k => { if (!propOwned(tomb, k)) delete clip[k]; });
-      Object.assign(clip, tomb);
-      await deleteBodyByUidDB(tomb.uid).catch(err => logger.warn?.('[JianZouJi] delete body failed:', err));
-    }
-    if (!skipReload) {
-      await reloadClips({ preserveScroll: true });
-      if (state.activeTab === 'search') renderSearchResults(state.searchHits, ui?.input?.value?.trim() || '', { preserveScroll: true });
-    }
+
+      const memRemoved = !skipReload ? removeClipFromMemoryState(uid, { renderOpenPanel: true, fallbackClip: clip }) : null;
+      try {
+        await putClipDB(tomb);
+        Object.keys(clip).forEach(k => { if (!propOwned(tomb, k)) delete clip[k]; });
+        Object.assign(clip, tomb);
+        await deleteBodyByUidDB(tomb.uid).catch(err => logger.warn?.('[JianZouJi] delete body failed:', err));
+      } catch (dbErr) {
+        restoreClipFromSnapshot(clip, prevSnap);
+        if (!skipReload) {
+          if (memRemoved?.removedAll || memRemoved?.removedCur) upsertClipInMemoryState(clip, { renderOpenPanel: true });
+          else if (memRemoved?.hadMesMarker && memRemoved.prevMesId !== null) {
+            state.currentChatClipIds.add(memRemoved.prevMesId);
+            syncDiscButtons();
+          }
+        }
+        notifier?.error?.('移除失败，已自动恢复原片段');
+        throw dbErr;
+      }
     } finally {
       state.removingClipUids.delete(uid);
     }
@@ -9336,7 +10219,8 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     const clean = extractCleanPlainText(clip?.previewText || '');
     if (clean.length >= 24) return `fp:${clean.slice(0, 72)}|${clean.slice(-48)}|${clean.length}`;
     if (clean) return `fps:${clean}|${clip?.messageId ?? ''}`;
-    return `loc:${clip?.chatId || ''}::${clip?.messageId ?? ''}`;
+    if (clip?.sourceFp) return `sfp:${clip.sourceFp}|${clip?.messageId ?? ''}`;
+    return `loc:${clip?.chatId || ''}::${clip?.messageId ?? ''}|${clip?.uid || ''}`;
   }
 
   function isGenericDefaultClipTitle(title, messageId) {
@@ -9659,9 +10543,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
   function closeImgPreviewModal() {
     unbindViewportSync('imgPreview');
     doc.getElementById(ID.imgPreview)?.remove();
-    if (!doc.getElementById(ID.confirm)) {
-      doc.getElementById(ID.reader)?.classList.remove('is-blur-paused');
-    }
+    syncBackdropBlurPause();
     revokeImgPreviewObjUrl();
   }
 
@@ -9703,9 +10585,9 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         </div>
       </div>
     `;
-    doc.getElementById(ID.reader)?.classList.add('is-blur-paused');
+    primeModalSkinBeforeMount(wrap);
     doc.body.appendChild(wrap);
-    applySkinTokens();
+    syncBackdropBlurPause();
     bindViewportSync(wrap, 'imgPreview');
 
     wrap.addEventListener('click', async e => {
@@ -9778,6 +10660,10 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       clearTimeout(state.prefetchAdjTimer);
       state.prefetchAdjTimer = 0;
     }
+    if (state.siPrefetchTimer) {
+      clearTimeout(state.siPrefetchTimer);
+      state.siPrefetchTimer = 0;
+    }
     unbindViewportSync('reader');
     const el = doc.getElementById(ID.reader);
     if (el) {
@@ -9791,15 +10677,17 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       const drEl = el.querySelector('[data-rd-drawers-slot]');
       if (drEl) drEl.innerHTML = '';
     }
-    el?.classList.remove('is-blur-paused');
-    ui?.panel?.classList.remove('is-blur-paused');
     state.readerOpen = false;
     state.readingEditMode = false;
     state.readingEditDirty = false;
+    syncBackdropBlurPause();
   }
 
   function isInsideHorizScrollable(target, stopEl) {
-    let cur = target && target.nodeType === 1 ? target : target?.parentElement;
+    const el = target && target.nodeType === 1 ? target : target?.parentElement;
+    if (!el || typeof el.closest !== 'function') return false;
+    if (!el.closest('pre, table, code, iframe, .jzj-chip-box, .jzj-f-scroll, [style*="overflow"]')) return false;
+    let cur = el;
     while (cur && cur !== stopEl && cur !== doc.body) {
       if (cur.scrollWidth > cur.clientWidth + 4) {
         const ox = hostWin.getComputedStyle(cur)?.overflowX;
@@ -10164,7 +11052,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     let totalFloors = 0;
     try {
       if (clip?.chatId && clip.chatId === readActiveChatId()) {
-        const last = state.tavernBridge?.getLastMessageId?.();
+        const last = readFastLastMessageId();
         if (Number.isInteger(last) && last >= mId) totalFloors = last + 1;
       }
     } catch { /* fallback */ }
@@ -11209,7 +12097,34 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       return stripFrontendToggleNoise(liveDomHtml, { preserveAllWidgets: true });
     }
     if (!rawStr.trim()) return '<em>（空消息）</em>';
-    return renderUnmountedOriginalHtml(hit);
+    const cacheKey = `${readActiveChatId() || '_'}:${floorNum}`;
+    const cached = state.rawInspectHtmlCache.get(cacheKey);
+    if (cached && cached.raw === rawStr) {
+      state.rawInspectHtmlCache.delete(cacheKey);
+      state.rawInspectHtmlCache.set(cacheKey, cached);
+      return cached.html;
+    }
+    const rendered = renderUnmountedOriginalHtml(hit);
+    state.rawInspectHtmlCache.set(cacheKey, { raw: rawStr, html: rendered });
+    if (state.rawInspectHtmlCache.size > 28) {
+      const oldestKey = state.rawInspectHtmlCache.keys().next().value;
+      if (oldestKey !== undefined) state.rawInspectHtmlCache.delete(oldestKey);
+    }
+    return rendered;
+  }
+
+  function scheduleSearchInspectPrefetch(list, idx) {
+    if (state.siPrefetchTimer) {
+      clearTimeout(state.siPrefetchTimer);
+      state.siPrefetchTimer = 0;
+    }
+    if (state.searchCleanView || !Array.isArray(list) || list.length <= 1) return;
+    state.siPrefetchTimer = setTimeout(() => {
+      state.siPrefetchTimer = 0;
+      if (!isBootActive() || !state.readerOpen || state.readerContext !== 'search' || state.searchCleanView) return;
+      if (idx + 1 < list.length) buildSearchInspectContentHtml(list[idx + 1], false);
+      if (idx > 0) buildSearchInspectContentHtml(list[idx - 1], false);
+    }, 28);
   }
 
   function openSearchInspectModal(hitIndex) {
@@ -11240,55 +12155,76 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     const shell = ensureReaderShell(modal);
     if (!shell) return;
     const { card, bannerLayer, headEl, drawersEl, bodyEl, footEl } = shell;
+    const wasAlreadyOpen = modal.classList.contains('is-open');
+    const hadSuppressedBanner = bannerLayer.dataset.suppressed === '1';
+    const keepSiDrawer = Boolean(wasAlreadyOpen && drawersEl.querySelector('[data-si-aa-bar]'));
+    if (keepSiDrawer) drawersEl.querySelector('[data-si-font-menu]')?.classList.remove('is-open');
+    const aaStaysOpen = keepSiDrawer && Boolean(drawersEl.querySelector('[data-si-aa-bar]')?.classList.contains('is-open'));
     card.setAttribute('aria-label', '查找正文速览');
     bannerLayer.dataset.suppressed = '0';
+
+    if (!wasAlreadyOpen) {
+      applySkinTokens({ checkFresh: true });
+    } else if (hadSuppressedBanner) {
+      applyBannerVisuals({ immediatePan: true });
+    }
 
     headEl.innerHTML = `
       <span class="jzj-rd-pos">${hitIndex + 1} / ${list.length} · #${floorNum}</span>
       <div class="jzj-rd-tools">
         <button type="button" class="jzj-rd-btn ${state.searchCleanView ? 'is-on' : ''}" data-si-clean title="切换纯文/原文">${state.searchCleanView ? '纯文' : '原文'}</button>
-        <button type="button" class="jzj-rd-btn" data-si-aa title="阅读排版">Aa</button>
+        <button type="button" class="jzj-rd-btn ${aaStaysOpen ? 'is-on' : ''}" data-si-aa title="阅读排版">Aa</button>
         <button type="button" class="jzj-rd-btn ${saved ? 'is-on' : ''}" data-si-save title="${saved ? '已收录（点击编辑随记与标签）' : '收录至间奏集'}">${SVG.discFill}</button>
         <button type="button" class="jzj-rd-btn" data-si-jump title="定位原楼层">${SVG.arrowUpRight}</button>
         <button type="button" class="jzj-rd-btn" data-rd-close title="关闭">${SVG.close}</button>
       </div>
     `;
-    drawersEl.innerHTML = `
-      <div class="jzj-aa-bar" data-si-aa-bar>
-        <div class="jzj-exp-row">
-          <span class="jzj-exp-lbl">字号</span>
-          <div class="jzj-fs-ctrl">
-            <button type="button" class="jzj-fs-step" data-si-fs="-1" ${uiPrefs.readingFontSize <= 13 ? 'disabled' : ''} title="缩小字号">A-</button>
-            <span class="jzj-fs-val" data-si-fs-val>${uiPrefs.readingFontSize}</span>
-            <button type="button" class="jzj-fs-step" data-si-fs="1" ${uiPrefs.readingFontSize >= 20 ? 'disabled' : ''} title="放大字号">A+</button>
+    if (!keepSiDrawer) {
+      drawersEl.innerHTML = `
+        <div class="jzj-aa-bar" data-si-aa-bar>
+          <div class="jzj-exp-row">
+            <span class="jzj-exp-lbl">字号</span>
+            <div class="jzj-fs-ctrl">
+              <button type="button" class="jzj-fs-step" data-si-fs="-1" ${uiPrefs.readingFontSize <= 13 ? 'disabled' : ''} title="缩小字号">A-</button>
+              <span class="jzj-fs-val" data-si-fs-val>${uiPrefs.readingFontSize}</span>
+              <button type="button" class="jzj-fs-step" data-si-fs="1" ${uiPrefs.readingFontSize >= 20 ? 'disabled' : ''} title="放大字号">A+</button>
+            </div>
+            <div class="jzj-aa-align-grp">
+              <span class="jzj-exp-lbl">题头</span>
+              <div class="jzj-aa-pills">
+                <button type="button" class="jzj-exp-pill ${!uiPrefs.readingAlignLeft ? 'is-on' : ''}" data-si-align="center">居中</button>
+                <button type="button" class="jzj-exp-pill ${uiPrefs.readingAlignLeft ? 'is-on' : ''}" data-si-align="left">左齐</button>
+              </div>
+            </div>
           </div>
-          <div class="jzj-aa-align-grp">
-            <span class="jzj-exp-lbl">题头</span>
-            <div class="jzj-aa-pills">
-              <button type="button" class="jzj-exp-pill ${!uiPrefs.readingAlignLeft ? 'is-on' : ''}" data-si-align="center">居中</button>
-              <button type="button" class="jzj-exp-pill ${uiPrefs.readingAlignLeft ? 'is-on' : ''}" data-si-align="left">左齐</button>
+          <div class="jzj-exp-row jzj-exp-row--font">
+            <span class="jzj-exp-lbl">字体</span>
+            <div class="jzj-font-select">
+              <button type="button" class="jzj-font-trigger" data-si-font-toggle>
+                <span data-si-font-lbl style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${encodeHtml(activeReadFont.label)}</span>
+                ${SVG.chevD}
+              </button>
+              <div class="jzj-font-menu" data-si-font-menu>
+                ${readFonts.map(f => `
+                  <button type="button" class="jzj-font-opt ${uiPrefs.readingFont === f.key ? 'is-on' : ''}" data-si-font-pick="${encodeHtml(f.key)}">
+                    <span>${encodeHtml(f.label)}</span>
+                    ${uiPrefs.readingFont === f.key ? SVG.checkSm : ''}
+                  </button>
+                `).join('')}
+              </div>
             </div>
           </div>
         </div>
-        <div class="jzj-exp-row jzj-exp-row--font">
-          <span class="jzj-exp-lbl">字体</span>
-          <div class="jzj-font-select">
-            <button type="button" class="jzj-font-trigger" data-si-font-toggle>
-              <span data-si-font-lbl style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${encodeHtml(activeReadFont.label)}</span>
-              ${SVG.chevD}
-            </button>
-            <div class="jzj-font-menu" data-si-font-menu>
-              ${readFonts.map(f => `
-                <button type="button" class="jzj-font-opt ${uiPrefs.readingFont === f.key ? 'is-on' : ''}" data-si-font-pick="${encodeHtml(f.key)}">
-                  <span>${encodeHtml(f.label)}</span>
-                  ${uiPrefs.readingFont === f.key ? SVG.checkSm : ''}
-                </button>
-              `).join('')}
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
+      `;
+      drawersEl.querySelectorAll('[data-si-fs], [data-si-align], [data-si-font-toggle]').forEach(b => {
+        b.addEventListener('pointerdown', ev => ev.preventDefault());
+        b.addEventListener('mousedown', ev => ev.preventDefault());
+      });
+    }
+    headEl.querySelectorAll('[data-si-aa], [data-si-clean]').forEach(b => {
+      b.addEventListener('pointerdown', ev => ev.preventDefault());
+      b.addEventListener('mousedown', ev => ev.preventDefault());
+    });
     bodyEl.className = 'jzj-rd-body';
     bodyEl.removeAttribute('data-exp-theme');
     bodyEl.innerHTML = `
@@ -11301,35 +12237,33 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         </div>
       </div>
     `;
-    bodyEl.scrollTop = 0;
     footEl.innerHTML = `
       <button type="button" class="jzj-rd-nav" data-si-prev ${!hasPrev ? 'disabled' : ''}>${SVG.chevL}<span>上一条</span></button>
       <button type="button" class="jzj-rd-nav" data-si-next ${!hasNext ? 'disabled' : ''}><span>下一条</span>${SVG.chevR}</button>
     `;
 
-    ui?.panel?.classList.add('is-blur-paused');
-    if (!modal.classList.contains('is-open')) {
-      modal.classList.add('is-open');
-      bindViewportSync(modal, 'reader');
-    }
-    state.readerOpen = true;
-    applySkinTokens();
-    const paperEl = modal.querySelector('[data-rd-paper]');
-    const msgBox = modal.querySelector('[data-si-msg]');
+    const paperEl = bodyEl.querySelector('[data-rd-paper]');
+    const msgBox = bodyEl.querySelector('[data-si-msg]');
     processReaderFloorImages(modal);
     if (!state.searchCleanView) bindRawFrontendFrames(msgBox);
     if (msgBox) highlightTokensInDom(msgBox, state.queryTokens);
     applyReadingTypographyToDom(bodyEl, paperEl);
 
-    const siAaBtn = modal.querySelector('[data-si-aa]');
-    const siAaBar = modal.querySelector('[data-si-aa-bar]');
-    const siFsVal = modal.querySelector('[data-si-fs-val]');
-    const siFontMenu = modal.querySelector('[data-si-font-menu]');
-    const siFontLbl = modal.querySelector('[data-si-font-lbl]');
-    modal.querySelectorAll('[data-si-aa], [data-si-fs], [data-si-clean], [data-si-align], [data-si-font-toggle]').forEach(b => {
-      b.addEventListener('pointerdown', ev => ev.preventDefault());
-      b.addEventListener('mousedown', ev => ev.preventDefault());
-    });
+    state.readerOpen = true;
+    if (!wasAlreadyOpen) {
+      modal.classList.add('is-open');
+      syncBackdropBlurPause();
+      bindViewportSync(modal, 'reader');
+      applyBannerVisuals({ immediatePan: true });
+    }
+    bodyEl.scrollTop = 0;
+    scheduleSearchInspectPrefetch(list, hitIndex);
+
+    const siAaBtn = headEl.querySelector('[data-si-aa]');
+    const siAaBar = drawersEl.querySelector('[data-si-aa-bar]');
+    const siFsVal = drawersEl.querySelector('[data-si-fs-val]');
+    const siFontMenu = drawersEl.querySelector('[data-si-font-menu]');
+    const siFontLbl = drawersEl.querySelector('[data-si-font-lbl]');
 
     bindReaderHorizontalSwipe(
       bodyEl,
@@ -11768,13 +12702,17 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       <button type="button" class="jzj-rd-nav" data-rd-next ${!hasNext ? 'disabled' : ''}><span>下一条</span>${SVG.chevR}</button>
     `;
 
-    ui?.panel?.classList.add('is-blur-paused');
-    if (!modal.classList.contains('is-open')) {
-      modal.classList.add('is-open');
-      bindViewportSync(modal, 'reader');
-    }
+    const wasReaderOpen = modal.classList.contains('is-open');
     state.readerOpen = true;
-    applySkinTokens();
+    if (!wasReaderOpen) {
+      applySkinTokens({ checkFresh: true });
+      modal.classList.add('is-open');
+      syncBackdropBlurPause();
+      bindViewportSync(modal, 'reader');
+      applyBannerVisuals({ immediatePan: true });
+    } else {
+      applyBannerVisuals();
+    }
     processReaderFloorImages(modal, clip.images);
     if (!editMode) scheduleAdjacentClipsPrefetch(activeList, curIdx);
     const expBar = modal.querySelector('[data-rd-exp-bar]');
@@ -11999,23 +12937,27 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     const handleSetSinglePhoto = async file => {
       if (!file) return;
       if (!(await ensureClipHydratedForSave(clip, 'setSinglePhoto'))) return;
+      const prevSnap = cloneClipPlainSnapshot(clip);
+      let mutated = false;
       try {
         const comp = await compressImageSource(file, 1080, 0.85);
         const hadPhoto = Boolean(getClipCustomPhoto(clip));
+        mutated = true;
         clip.customImage = comp.dataUrl;
         clip.photoLayout = hadPhoto ? resolvePhotoLayout(true, clip.photoLayout) : 'header';
         clip.photoPosY = 25;
         clip.photoOpacity = 88;
         clip.updatedAt = Date.now();
         await putClipDB(clip);
-        await reloadClips();
+        upsertClipInMemoryState(clip);
         notifier?.success?.(hadPhoto ? '配图已更换' : '已添加配图');
         const wasExp = Boolean(expBar?.classList.contains('is-open'));
         const curScroll = bodyEl ? bodyEl.scrollTop : 0;
         void openReaderModal(clip, activeList, { editMode: false, openPhotoBar: true, openExpBar: wasExp, preserveScrollTop: curScroll });
       } catch (err) {
-        logger.error('[JianZouJi] photo decode failed:', err);
-        notifier?.error?.('图片格式暂不支持，请换一张 JPG/PNG/WebP 试试');
+        if (mutated) restoreClipFromSnapshot(clip, prevSnap);
+        logger.error('[JianZouJi] photo save/decode failed:', err);
+        notifier?.error?.(mutated ? '配图保存失败，已恢复原状态' : '图片格式暂不支持，请换一张 JPG/PNG/WebP 试试');
       }
     };
 
@@ -12241,6 +13183,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
             return;
           }
           savingInlineEdit = true;
+          const prevInlineSnap = cloneClipPlainSnapshot(clip);
           try {
             commitInlineCast?.();
             commitInlineTag?.();
@@ -12264,14 +13207,17 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
             clip.castTags = Array.from(selectedCasts);
             clip.tags = Array.from(selectedTags);
             clip.updatedAt = Date.now();
-            await putClipDB(clip);
-            await reloadClips();
+            upsertClipInMemoryState(clip);
             state.readingEditDirty = false;
-            notifier?.success?.('片段已保存');
             void openReaderModal(clip, activeList, { editMode: false });
+            await putClipDB(clip);
+            notifier?.success?.('片段已保存');
           } catch (err) {
+            restoreClipFromSnapshot(clip, prevInlineSnap);
+            upsertClipInMemoryState(clip);
+            void openReaderModal(clip, activeList, { editMode: false });
             logger.error('[JianZouJi] save inline edit failed:', err);
-            notifier?.error?.('保存失败，请重试');
+            notifier?.error?.('保存失败，已回滚原内容');
           } finally {
             savingInlineEdit = false;
           }
@@ -12306,17 +13252,24 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
 
       if (e.target.closest('[data-ph-rm]')) {
         if (!(await ensureClipHydratedForSave(clip, 'removePhoto'))) return;
+        const prevSnap = cloneClipPlainSnapshot(clip);
         clip.customImage = '';
         clip.photoLayout = 'header';
         clip.photoPosY = 25;
         clip.photoOpacity = 88;
         clip.updatedAt = Date.now();
-        await putClipDB(clip);
-        await reloadClips();
-        const wasExp = Boolean(expBar?.classList.contains('is-open'));
-        const curScroll = bodyEl ? bodyEl.scrollTop : 0;
-        notifier?.info?.('已移除配图');
-        void openReaderModal(clip, activeList, { editMode: false, openPhotoBar: false, openExpBar: wasExp, preserveScrollTop: curScroll });
+        try {
+          await putClipDB(clip);
+          upsertClipInMemoryState(clip);
+          const wasExp = Boolean(expBar?.classList.contains('is-open'));
+          const curScroll = bodyEl ? bodyEl.scrollTop : 0;
+          notifier?.info?.('已移除配图');
+          void openReaderModal(clip, activeList, { editMode: false, openPhotoBar: false, openExpBar: wasExp, preserveScrollTop: curScroll });
+        } catch (err) {
+          restoreClipFromSnapshot(clip, prevSnap);
+          logger.error('[JianZouJi] remove photo failed:', err);
+          notifier?.error?.('移除配图失败，已恢复原状态');
+        }
         return;
       }
 
@@ -12956,8 +13909,8 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     state.actionsOpen = next;
     ui.popover.classList.toggle('is-open', next);
     if (next && (state.themeDirty || !state.cachedAutoPalette)) {
-      if (state.autoPrewarmRaf) cancelAnimationFrame(state.autoPrewarmRaf);
-      state.autoPrewarmRaf = requestAnimationFrame(() => {
+      if (state.autoPrewarmRaf) hostCaf(state.autoPrewarmRaf);
+      state.autoPrewarmRaf = hostRaf(() => {
         state.autoPrewarmRaf = 0;
         if (isBootActive() && (state.themeDirty || !state.cachedAutoPalette)) {
           resolveSkinPalette('auto');
@@ -13018,8 +13971,8 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       }
       apply(row);
     });
-    if (state.filterFadeRaf) cancelAnimationFrame(state.filterFadeRaf);
-    state.filterFadeRaf = requestAnimationFrame(() => {
+    if (state.filterFadeRaf) hostCaf(state.filterFadeRaf);
+    state.filterFadeRaf = hostRaf(() => {
       state.filterFadeRaf = 0;
       if (!isBootActive()) return;
       rows.forEach(apply);
@@ -13492,6 +14445,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
   function closeRelinkModal() {
     unbindViewportSync('relink');
     doc.getElementById(ID.relink)?.remove();
+    syncBackdropBlurPause();
   }
 
   function openRelinkModal(group) {
@@ -13554,8 +14508,9 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         </div>
       </div>
     `;
+    primeModalSkinBeforeMount(wrap);
     doc.body.appendChild(wrap);
-    applySkinTokens();
+    syncBackdropBlurPause();
     bindViewportSync(wrap, 'relink');
 
     const listBox = wrap.querySelector('[data-rl-list]');
@@ -13773,6 +14728,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
   function closeBranchModal() {
     unbindViewportSync('branch');
     doc.getElementById(ID.branch)?.remove();
+    syncBackdropBlurPause();
   }
 
   function openBranchModal(group) {
@@ -13839,8 +14795,9 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
         </div>
       </div>
     `;
+    primeModalSkinBeforeMount(wrap);
     doc.body.appendChild(wrap);
-    applySkinTokens();
+    syncBackdropBlurPause();
     bindViewportSync(wrap, 'branch');
 
     const mergeBox = wrap.querySelector('[data-br-merge-list]');
@@ -14043,7 +15000,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       ? `匹配 ${groups.length} 位角色 · ${matched.length} 条片段`
       : `共 ${groups.length} 位角色 · ${matched.length} 条片段`;
     setEmptyMsg('');
-    requestAnimationFrame(() => {
+    hostRaf(() => {
       if (preserveScroll && prevSt > 0 && ui?.results && !state.selectedCollectionKey) {
         ui.results.scrollTop = prevSt;
       }
@@ -14219,11 +15176,13 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     state.colGroupsCache = null;
     state.currentChatClipIds = new Set(state.clips.map(c => Number(c.messageId)));
     syncDiscButtons();
-    if (state.activeTab === 'clips') renderClipsView({ preserveScroll });
-    else if (state.activeTab === 'collections') renderCollectionsView({ preserveScroll });
+    if (ui?.panel?.classList.contains('is-open')) {
+      if (state.activeTab === 'clips') renderClipsView({ preserveScroll });
+      else if (state.activeTab === 'collections') renderCollectionsView({ preserveScroll });
+    }
   }
 
-  function executeChatSearch() {
+  function executeChatSearch({ reuseBase = false, preserveScroll = false } = {}) {
     if (!state.tavernBridge || !ui) return;
     const raw = ui.input.value.trim();
     const floorOnlyMatch = raw.match(/^#(\d+)$/);
@@ -14248,7 +15207,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       return;
     }
 
-    const maxFloor = state.tavernBridge.getLastMessageId?.();
+    const maxFloor = readFastLastMessageId();
     if (!Number.isInteger(maxFloor) || maxFloor < 0) {
       state.searchHits = [];
       state.totalHitCount = 0;
@@ -14257,24 +15216,32 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       return;
     }
 
-    let rawMsgs = [];
-    try { rawMsgs = state.tavernBridge.getChatMessages(`0-${maxFloor}`, { include_swipes: false }) || []; }
-    catch (sErr) { logger.error('[JianZouJi] getChatMessages search error:', sErr); notifier?.error?.('检索失败'); return; }
-
-    const ctx = getStContext();
-    const msgs = rawMsgs.map(m => normalizeBridgeChatMessage(m, ctx));
     const cid = readActiveChatId() || '_';
-    const filtered = msgs.filter(item => {
-      if (state.searchRoleFilter !== 'all' && item.role !== state.searchRoleFilter) return false;
-      if (!kws.length) return Boolean(getSearchableMessageText(cid, item).trim());
-      const text = getSearchableMessageText(cid, item).toLowerCase();
-      return kws.every(term => text.includes(term));
-    });
+    const chatHash = computeFastChatChecksum(maxFloor);
+    const baseSig = `${cid}|${maxFloor}|${chatHash}|${kws.join('\x1f')}`;
+    let baseMatches = null;
+    if (reuseBase && state.searchBaseCache.sig === baseSig) {
+      baseMatches = state.searchBaseCache.matches;
+    } else {
+      let msgs = [];
+      try { msgs = readFastAllChatMessages(maxFloor); }
+      catch (sErr) { logger.error('[JianZouJi] readFastAllChatMessages search error:', sErr); notifier?.error?.('检索失败'); return; }
+      baseMatches = msgs.filter(item => {
+        if (!kws.length) return Boolean(getSearchableMessageText(cid, item).trim());
+        const text = getSearchableMessageText(cid, item).toLowerCase();
+        return kws.every(term => text.includes(term));
+      });
+      state.searchBaseCache = { sig: baseSig, chatHash, matches: baseMatches };
+    }
+
+    const filtered = state.searchRoleFilter === 'all'
+      ? baseMatches.slice()
+      : baseMatches.filter(item => item.role === state.searchRoleFilter);
 
     if (uiPrefs.searchOrder === 'desc') filtered.reverse();
     state.totalHitCount = filtered.length;
     state.searchHits = filtered;
-    renderSearchResults(state.searchHits, raw);
+    renderSearchResults(state.searchHits, raw, { preserveScroll });
   }
 
   function activatePanelTab(mode) {
@@ -14301,6 +15268,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       state.selectedCollectionKey = null;
       state.searchRenderList = [];
       state.searchRenderCount = 0;
+      if (!ui.panel.classList.contains('is-open')) return;
       const curNorm = normalizeChatId(readActiveChatId());
       if (state.clipsLoaded && state.clipsChatNorm === curNorm) {
         renderClipsView();
@@ -14316,6 +15284,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       state.colSelectedBranch = '';
       state.searchRenderList = [];
       state.searchRenderCount = 0;
+      if (!ui.panel.classList.contains('is-open')) return;
       const curNorm = normalizeChatId(readActiveChatId());
       if (state.clipsLoaded && state.clipsChatNorm === curNorm) {
         renderCollectionsView();
@@ -14331,9 +15300,11 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     const next = typeof force === 'boolean' ? force : !isOpen;
     setPopoverOpen(false);
     if (next) {
+      applySkinTokens({ checkFresh: true });
       ui.panel.classList.add('is-open');
+      syncBackdropBlurPause();
       bindViewportSync(ui.panel, 'panel');
-      applySkinTokens();
+      applyBannerVisuals({ immediatePan: true });
       try {
         const curNorm = normalizeChatId(readActiveChatId());
         if (state.activeTab === 'clips' || state.activeTab === 'collections') {
@@ -14346,15 +15317,18 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
           }
         } else {
           renderSearchFilters();
-          if ((ui.input.value.trim() || state.searchRoleFilter !== 'all') && !state.searchHits.length) {
-            executeChatSearch();
+          if (ui.input.value.trim() || state.searchRoleFilter !== 'all') {
+            const curHash = computeFastChatChecksum(readFastLastMessageId());
+            if (!state.searchHits.length || state.searchBaseCache.chatHash !== curHash) {
+              executeChatSearch({ preserveScroll: state.searchHits.length > 0 });
+            }
           }
         }
       } catch (err) {
         logger.error('[JianZouJi] setPanelVisibility render error:', err);
       }
       if (focusInput && state.activeTab === 'search' && !isMobileTouchDevice()) {
-        requestAnimationFrame(() => {
+        hostRaf(() => {
           try { ui.input.focus({ preventScroll: true }); } catch { ui.input.focus(); }
           ui.input.select();
         });
@@ -14362,6 +15336,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     } else {
       ui.panel.classList.remove('is-open');
       unbindViewportSync('panel');
+      syncBackdropBlurPause();
     }
   }
 
@@ -14381,12 +15356,23 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     });
 
     ui.results.addEventListener('scroll', () => {
-      if (ui.results.scrollTop + ui.results.clientHeight < ui.results.scrollHeight - 260) return;
-      if (state.activeTab === 'search') {
-        if (state.searchRenderCount < state.searchRenderList.length) appendMoreSearchCards();
-      } else if (state.activeTab === 'clips' || (state.activeTab === 'collections' && state.selectedCollectionKey)) {
-        if (state.clipRenderCount < state.clipRenderList.length) appendMoreClipCards();
-      }
+      const hasPendingSearch = state.activeTab === 'search'
+        && state.searchRenderCount < state.searchRenderList.length
+        && state.searchRenderCount < state.searchAutoLimit;
+      const hasPendingClips = (state.activeTab === 'clips' || (state.activeTab === 'collections' && state.selectedCollectionKey))
+        && state.clipRenderCount < state.clipRenderList.length;
+      if (!hasPendingSearch && !hasPendingClips) return;
+      if (state.resultsScrollRaf) return;
+      state.resultsScrollRaf = hostRaf(() => {
+        state.resultsScrollRaf = 0;
+        if (!ui?.results || !isBootActive()) return;
+        if (ui.results.scrollTop + ui.results.clientHeight < ui.results.scrollHeight - 320) return;
+        if (state.activeTab === 'search') {
+          if (state.searchRenderCount < state.searchRenderList.length) appendMoreSearchCards();
+        } else if (state.activeTab === 'clips' || (state.activeTab === 'collections' && state.selectedCollectionKey)) {
+          if (state.clipRenderCount < state.clipRenderList.length) appendMoreClipCards();
+        }
+      });
     }, { passive: true });
 
     ui.results.addEventListener('click', async e => {
@@ -14503,7 +15489,22 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       if (e.target === ui.panel) { hideInterludePanel(); return; }
 
       const tab = e.target.closest('.jzj-tab');
-      if (tab?.dataset.mode) { setPopoverOpen(false); activatePanelTab(tab.dataset.mode); return; }
+      if (tab?.dataset.mode) {
+        setPopoverOpen(false);
+        const targetMode = tab.dataset.mode;
+        if (targetMode === state.activeTab) {
+          if (ui.results && ui.results.scrollTop > 4) {
+            try { ui.results.scrollTo({ top: 0, behavior: 'smooth' }); } catch { ui.results.scrollTop = 0; }
+            return;
+          }
+          if (targetMode === 'collections' && state.selectedCollectionKey) {
+            activatePanelTab('collections');
+          }
+          return;
+        }
+        activatePanelTab(targetMode);
+        return;
+      }
 
       const actEl = e.target.closest('[data-act]');
       if (actEl) {
@@ -14555,12 +15556,12 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       if (e.target.closest('[data-s-hist-clear]')) { clearSearchHistory(); renderSearchFilters(); return; }
 
       const roleBtn = e.target.closest('[data-s-role]');
-      if (roleBtn) { state.searchRoleFilter = roleBtn.getAttribute('data-s-role') || 'all'; executeChatSearch(); return; }
+      if (roleBtn) { state.searchRoleFilter = roleBtn.getAttribute('data-s-role') || 'all'; executeChatSearch({ reuseBase: true }); return; }
 
       if (e.target.closest('[data-s-order]')) {
         uiPrefs.searchOrder = uiPrefs.searchOrder === 'desc' ? 'asc' : 'desc';
         savePrefs();
-        executeChatSearch();
+        executeChatSearch({ reuseBase: true });
         return;
       }
 
@@ -14883,7 +15884,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       const wandBtn = doc.getElementById('extensionsMenuButton');
       if (wandBtn) {
         const onWandClick = () => {
-          requestAnimationFrame(() => {
+          hostRaf(() => {
             if (isBootActive() && btn.isConnected) syncExtMenuAlignment(menu, btn, icoEl);
           });
         };
@@ -14951,9 +15952,12 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
 
   function subscribeHostLifecycleEvents() {
     const queueThemeRefresh = () => {
-      if (!isBootActive() || uiPrefs.skin !== 'auto') return;
+      if (!isBootActive()) return;
+      state.discFsChecked = false;
+      if (uiPrefs.skin !== 'auto' && uiPrefs.exportTheme !== 'auto') return;
       state.themeDirty = true;
       state.cachedAutoPalette = null;
+      state.cachedAutoHostSig = '';
       if (!isAnyUiOpen()) {
         if (state.hostAccentTimer) { clearTimeout(state.hostAccentTimer); state.hostAccentTimer = 0; }
         state.lastAppliedHostAccent = '';
@@ -14969,7 +15973,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     state.themeChangeHandler = e => {
       if (e?.target?.id === 'themes') {
         queueThemeRefresh();
-        const t = setTimeout(() => { if (isBootActive()) syncDiscFallbackFontSize(); }, 160);
+        const t = setTimeout(() => { if (isBootActive()) syncDiscFallbackFontSize(null, { force: true }); }, 160);
         state.themeSyncTimers.push(t);
       }
     };
@@ -14999,7 +16003,10 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       const settingsUpdatedEv = st?.eventTypes?.SETTINGS_UPDATED;
       if (bus && settingsUpdatedEv && typeof bus.on === 'function') {
         const onHostSettingsUpdated = () => {
-          if (Date.now() < state.selfSettingsSaveUntil) return;
+          const extTs = Number(getStContext()?.extensionSettings?.[EXT_SETTINGS_KEY]?.updatedAt || 0);
+          if (Date.now() < state.selfSettingsSaveUntil || (state.lastSelfBackupTs > 0 && extTs === state.lastSelfBackupTs)) {
+            if (!checkAutoThemeFreshness()) return;
+          }
           queueThemeRefresh();
         };
         bus.on(settingsUpdatedEv, onHostSettingsUpdated);
@@ -15043,6 +16050,8 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
           if (!isBootActive()) return;
           if (topic !== 'more_messages_loaded') {
             state.searchPlainCache.clear();
+            state.rawInspectHtmlCache.clear();
+            state.searchBaseCache = { sig: '', chatHash: 0, matches: [] };
             state.missingChatIds.clear();
             state.filterExpanded.cast = false;
             state.filterExpanded.tag = false;
@@ -15162,6 +16171,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
     }
     try { await refreshCurrentChatMarkers(); } catch (err) { logger.warn?.('[JianZouJi] boot marker sync warning:', err); }
     if (!isBootActive()) return;
+    scheduleIdleTombstoneMaintenance();
 
     state.visibilityHandler = () => {
       if (doc.visibilityState === 'hidden') flushPendingConfigSync();
@@ -15187,6 +16197,7 @@ html body #${ID.expStage}#${ID.expStage}#${ID.expStage}.jzj-exp-stage :is(.katex
       openCollections: () => { activatePanelTab('collections'); showInterludePanel(); },
       destroy,
       version: VERSION,
+      isNativeHost: IS_NATIVE_HOST,
     };
     hostWin[INSTANCE_KEY] = apiObj;
     window.JianZouJi = apiObj;
