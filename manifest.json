@@ -1,11 +1,10 @@
 {
-  "display_name": "午夜橱窗 · Syoki",
-  "loading_order": -100,
+  "display_name": "间奏集",
+  "loading_order": 50,
   "requires": [],
   "optional": [],
   "js": "index.js",
   "author": "Syokino",
-  "version": "1.0.3",
-  "homePage": "https://github.com/syokino/syoki-window",
-  "auto_update": true
+  "version": "1.7.7",
+  "homePage": "https://github.com/syokino/JianzouJi"
 }
